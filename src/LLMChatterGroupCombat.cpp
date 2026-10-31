@@ -149,13 +149,13 @@ void QueueStateCallout(
         "\"bot_guid\":" +
             std::to_string(botGuid) + ","
         "\"bot_name\":\"" +
-            JsonEscape(botName) + "\","
+            ChatterJsonEscape(botName) + "\","
         "\"group_id\":" +
             std::to_string(groupId) + ","
         "\"target_name\":\"" +
-            JsonEscape(targetName) + "\","
+            ChatterJsonEscape(targetName) + "\","
         "\"aggro_target\":\"" +
-            JsonEscape(aggroTarget) + "\","
+            ChatterJsonEscape(aggroTarget) + "\","
         + (isPvP
             ? BuildPvPEnemyFields(
                 bot, bot, pvpEnemy,
@@ -272,7 +272,7 @@ void HandleGroupCreatureKillImpl(
     std::string extraData = "{"
         + BuildBotIdentityFields(reactor) + ","
         "\"creature_name\":\"" +
-            JsonEscape(creatureName) + "\","
+            ChatterJsonEscape(creatureName) + "\","
         "\"creature_entry\":" +
             std::to_string(creatureEntry) + ","
         "\"is_boss\":" +
@@ -464,7 +464,7 @@ void QueueGroupDeathOrWipe(
                     std::to_string(
                         groupId) + ","
                 "\"killer_name\":\"" +
-                    JsonEscape(
+                    ChatterJsonEscape(
                         kName) + "\","
                 "\"killer_entry\":" +
                     std::to_string(
@@ -549,11 +549,11 @@ void QueueGroupDeathOrWipe(
     std::string extraData = "{"
         + BuildBotIdentityFields(reactor) + ","
         "\"dead_name\":\"" +
-            JsonEscape(deadName) + "\","
+            ChatterJsonEscape(deadName) + "\","
         "\"dead_guid\":" +
             std::to_string(deadGuid) + ","
         "\"killer_name\":\"" +
-            JsonEscape(killerName) + "\","
+            ChatterJsonEscape(killerName) + "\","
         "\"killer_entry\":" +
             std::to_string(killerEntry) + ","
         "\"group_id\":" +
@@ -708,9 +708,9 @@ void HandleGroupLootEventImpl(
         + BuildBotIdentityFields(reactor) + ","
         "\"is_bot\":1,"
         "\"looter_name\":\"" +
-            JsonEscape(looterName) + "\","
+            ChatterJsonEscape(looterName) + "\","
         "\"item_name\":\"" +
-            JsonEscape(itemName) + "\","
+            ChatterJsonEscape(itemName) + "\","
         "\"item_entry\":" +
             std::to_string(itemEntry) + ","
         "\"item_quality\":" +
@@ -856,7 +856,7 @@ void HandleGroupPlayerEnterCombatImpl(
     std::string extraData = "{"
         + BuildBotIdentityFields(player) + ","
         "\"creature_name\":\"" +
-            JsonEscape(creatureName) + "\","
+            ChatterJsonEscape(creatureName) + "\","
         "\"creature_entry\":" +
             std::to_string(
                 GetChatterNameEntry(creature)) + ","
@@ -1069,11 +1069,11 @@ void HandleGroupPlayerBeforeSendChatMessageImpl(
 
     std::string extraData = "{"
         "\"player_name\":\"" +
-            JsonEscape(playerName) + "\","
+            ChatterJsonEscape(playerName) + "\","
         "\"player_gender\":" +
             std::to_string(GetTrueGender(player)) + ","
         "\"player_message\":\"" +
-            JsonEscape(safeMsg) + "\","
+            ChatterJsonEscape(safeMsg) + "\","
         "\"group_id\":" +
             std::to_string(groupId) +
         "}";
@@ -1167,7 +1167,7 @@ void HandleGroupPlayerLevelChangedImpl(
         "\"bot_guid\":" +
             std::to_string(botGuid) + ","
         "\"bot_name\":\"" +
-            JsonEscape(botName) + "\","
+            ChatterJsonEscape(botName) + "\","
         "\"bot_class\":" +
             std::to_string(
                 reactor->getClass()) + ","
@@ -1185,7 +1185,7 @@ void HandleGroupPlayerLevelChangedImpl(
             std::string(
                 isBot ? "1" : "0") + ","
         "\"leveler_name\":\"" +
-            JsonEscape(playerName) + "\","
+            ChatterJsonEscape(playerName) + "\","
         "\"leveler_guid\":" +
             std::to_string(
                 player->GetGUID().GetCounter()) + ","
@@ -1302,17 +1302,17 @@ bool HandleGroupPlayerBeforeQuestCompleteImpl(
     std::string extraData = "{"
         + BuildBotIdentityFields(reactor) + ","
         "\"quest_name\":\"" +
-            JsonEscape(questName) + "\","
+            ChatterJsonEscape(questName) + "\","
         "\"quest_id\":" +
             std::to_string(questId) + ","
         "\"completer_name\":\"" +
-            JsonEscape(playerName) + "\","
+            ChatterJsonEscape(playerName) + "\","
         "\"quest_details\":\"" +
-            JsonEscape(
+            ChatterJsonEscape(
                 NormalizeChatTextForDb(
                     GetLocalizedQuestDetails(quest), 200)) + "\","
         "\"quest_objectives\":\"" +
-            JsonEscape(
+            ChatterJsonEscape(
                 NormalizeChatTextForDb(
                     GetLocalizedQuestObjectives(quest), 150)) + "\","
         "\"group_id\":" +
@@ -1421,17 +1421,17 @@ void HandleGroupPlayerCompleteQuestImpl(
     std::string extraData = "{"
         + BuildBotIdentityFields(reactor) + ","
         "\"completer_name\":\"" +
-            JsonEscape(playerName) + "\","
+            ChatterJsonEscape(playerName) + "\","
         "\"quest_name\":\"" +
-            JsonEscape(questName) + "\","
+            ChatterJsonEscape(questName) + "\","
         "\"quest_id\":" +
             std::to_string(questId) + ","
         "\"quest_details\":\"" +
-            JsonEscape(
+            ChatterJsonEscape(
                 NormalizeChatTextForDb(
                     GetLocalizedQuestDetails(quest), 200)) + "\","
         "\"quest_objectives\":\"" +
-            JsonEscape(
+            ChatterJsonEscape(
                 NormalizeChatTextForDb(
                     GetLocalizedQuestObjectives(quest), 150)) + "\","
         "\"group_id\":" +
@@ -1525,9 +1525,9 @@ void HandleGroupPlayerAchievementCompleteImpl(
             std::string(
                 isBot ? "1" : "0") + ","
         "\"achiever_name\":\"" +
-            JsonEscape(playerName) + "\","
+            ChatterJsonEscape(playerName) + "\","
         "\"achievement_name\":\"" +
-            JsonEscape(achName) + "\","
+            ChatterJsonEscape(achName) + "\","
         "\"achievement_id\":" +
             std::to_string(achId) + ","
         "\"group_id\":" +
@@ -1962,13 +1962,13 @@ void HandleGroupPlayerSpellCastImpl(
     std::string extraData = "{"
         + BuildBotIdentityFields(reactor) + ","
         "\"caster_name\":\"" +
-            JsonEscape(casterName) + "\","
+            ChatterJsonEscape(casterName) + "\","
         "\"spell_name\":\"" +
-            JsonEscape(spellName) + "\","
+            ChatterJsonEscape(spellName) + "\","
         "\"spell_category\":\"" +
             spellCategory + "\","
         "\"target_name\":\"" +
-            JsonEscape(targetName) + "\","
+            ChatterJsonEscape(targetName) + "\","
         "\"group_id\":" +
             std::to_string(groupId) + ","
         + (isPvPTarget
@@ -2165,9 +2165,9 @@ void HandleGroupPlayerReleasedGhostImpl(
         "\"zone_id\":" +
             std::to_string(zoneId) + ","
         "\"zone_name\":\"" +
-            JsonEscape(zoneName) + "\","
+            ChatterJsonEscape(zoneName) + "\","
         "\"dead_name\":\"" +
-            JsonEscape(deadName) + "\","
+            ChatterJsonEscape(deadName) + "\","
         "\"is_player_death\":" +
             std::string(
                 isPlayerDeath
@@ -2257,7 +2257,7 @@ void HandleGroupPlayerMapChangedImpl(
             "\"map_id\":" +
                 std::to_string(mapId) + ","
             "\"map_name\":\"" +
-                JsonEscape(mapName) + "\","
+                ChatterJsonEscape(mapName) + "\","
             "\"is_raid\":" +
                 std::string(
                     isRaid
@@ -2747,11 +2747,11 @@ void HandleGroupPlayerUpdateZoneImpl(
         "\"zone_id\":" +
             std::to_string(newZone) + ","
         "\"zone_name\":\"" +
-            JsonEscape(zoneName) + "\","
+            ChatterJsonEscape(zoneName) + "\","
         "\"area_id\":" +
             std::to_string(newArea) + ","
         "\"area_name\":\"" +
-            JsonEscape(areaName) + "\""
+            ChatterJsonEscape(areaName) + "\""
         "}";
 
     extraData = EscapeString(extraData);
