@@ -152,6 +152,12 @@ it.
   C++ code lives here
 - Runtime code changes belong in the module repo
 - This architecture doc lives in `docs/` inside the module repo
+- **Files shared with mod-llm-guide**: `tools/llm_compat.py` is
+  mirrored verbatim in mod-llm-guide, so each module still installs on
+  its own. Change both copies in the same release;
+  `tools/tests/test_shared_mirror.py` (identical in both modules) fails
+  when the copies differ and is skipped when the sibling module is not
+  checked out alongside
 
 ## Docker Bind Mounts
 
@@ -1405,7 +1411,7 @@ This asymmetry is known and acceptable in the shipped source state.
 | File | Primary ownership |
 |---|---|
 | `tools/chatter_shared.py` | Shared prompt, parse, count, and delay helpers; also the zone/subzone description helpers (`get_subzone_lore()`, `get_zone_lore()`, locale-aware subzone names) backed by `tools/subzone_lore.json` and `tools/subzone_names_ru.json`. Also owns gear/pet context: `build_gear_context()` describes a bot's equipped weapons and, for Hunters and Warlocks, its active pet (a stabled pet is ignored), second person for solo prompts; `attach_speaker_gear()` / `append_speaker_gear()` give multi-speaker prompts the third-person form. Gated by `LLMChatter.GearContext.Enable` |
-| `tools/llm_compat.py` | Declarative OpenAI-compatible model capability profiles plus narrowly scoped parameter-rejection recovery and process-local learned overrides |
+| `tools/llm_compat.py` | Declarative OpenAI-compatible model capability profiles plus narrowly scoped parameter-rejection recovery and process-local learned overrides; mirrored verbatim in mod-llm-guide (see Repository Boundaries) |
 | `tools/chatter_mode.py` | Canonical normal/RP playerbot identity and channel voice rules, plus mode-invariant NPC guidance |
 | `tools/chatter_text.py` | Parsing, sanitization, anti-repetition, and chat length limiting. Never slice LLM chat output by hand; use `shorten_chat_message()` or `shorten_chat_question()` from this file. |
 | `tools/chatter_structured.py` | Global structured-output flag, immutable response contracts, stable schema generation, strict local validation and legacy-shape normalization. No SDK or delivery logic. |

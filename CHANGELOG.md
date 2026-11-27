@@ -1,5 +1,13 @@
 # Changelog
 
+### 2026-11-27 - Model Compatibility Layer Shared With mod-llm-guide
+
+* `tools/llm_compat.py` is now mirrored verbatim in mod-llm-guide, and a
+  test keeps the two copies identical when both modules are installed.
+* The OpenRouter routing warning no longer names a chatter-specific key; it
+  says to clear the module's `OpenRouter.ReasoningEffort` setting.
+* No behaviour, configuration or database changes.
+
 ### 2026-11-17 - Chatter No Longer Stops When an Alt Bot Logs Out
 
 * **All chatter went silent after one of your own alt bots logged
