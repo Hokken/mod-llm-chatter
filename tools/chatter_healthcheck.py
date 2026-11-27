@@ -261,11 +261,24 @@ def _check_provider_config(config):
         key_set = bool((config.get(
             'LLMChatter.OpenAICompatible.ApiKey', ''
         ) or '').strip())
-        return _result(
-            'provider_config', 'LLM provider config', 'pass',
+        from chatter_llm import describe_openai_compatible_reasoning
+        sendable, reasoning = describe_openai_compatible_reasoning(config)
+        message = (
             f"Provider 'openai_compatible'. URL: {base_url}, "
             + ("API key set." if key_set
-               else "no API key (fine for local servers)."),
+               else "no API key (fine for local servers).")
+            + (f" {reasoning[0].upper()}{reasoning[1:]}." if reasoning
+               else "")
+        )
+        if not sendable:
+            return _result(
+                'provider_config', 'LLM provider config', 'warn', message,
+                "Set LLMChatter.OpenAICompatible.ReasoningFormat to "
+                "reasoning_effort, reasoning or thinking (thinking only "
+                "with ReasoningEffort = none), or clear ReasoningEffort.",
+            )
+        return _result(
+            'provider_config', 'LLM provider config', 'pass', message,
         )
 
     if provider == 'ollama':
@@ -595,6 +608,7 @@ def _probe_openai_compatible(client, model, provider, config):
     from chatter_llm import (
         build_compatible_chat_request,
         compatible_reasoning_token_multiplier,
+        openai_compatible_target_scope,
     )
     from llm_compat import create_chat_completion
 
@@ -620,6 +634,7 @@ def _probe_openai_compatible(client, model, provider, config):
         reasoning_token_multiplier=(
             compatible_reasoning_token_multiplier(provider, config)
         ),
+        target_scope=openai_compatible_target_scope(provider, config),
     )
     content = resp.choices[0].message.content
     if isinstance(content, str):

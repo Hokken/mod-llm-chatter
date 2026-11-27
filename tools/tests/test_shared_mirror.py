@@ -23,6 +23,7 @@ SIBLINGS = {
 MIRRORED_FILES = (
     'llm_compat.py',
     'llm_providers.py',
+    'tests/test_shared_answer_reliability.py',
     'tests/test_shared_mirror.py',
 )
 

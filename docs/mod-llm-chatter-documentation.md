@@ -975,19 +975,26 @@ LLMChatter.OpenAICompatible.ApiKey =
 ```
 
 `openai_compatible` covers any server implementing the OpenAI Chat
-Completions API, local or hosted. It sends only the base URL, the API key
-(a placeholder when the key is empty, for servers that need none) and the
-standard request fields; no OpenRouter attribution headers, reasoning
-options or provider-routing fields are added. There are no defaults: the
-bridge refuses to start when `OpenAICompatible.BaseUrl` or
-`LLMChatter.Model` is empty, and the model ID is sent verbatim without
-alias mapping. Structured output sends a plain `json_schema`
-`response_format`, so enable it only when the server supports that.
-`LabelModel` works on this provider like any other. Setting
+Completions API, local or hosted. It sends only the base URL, the API key (a
+placeholder when the key is empty, for servers that need none) and the
+standard request fields; no OpenRouter attribution headers or
+provider-routing fields are added, and a reasoning switch only when
+`OpenAICompatible.ReasoningEffort` is set.
+`OpenAICompatible.ReasoningFormat` chooses its wire shape: top-level
+`reasoning_effort` (default), `{"reasoning": {"effort": ...}}`, or
+`{"thinking": {"type": "disabled"}}` (effort `none` only). If the server
+rejects a `none` / `disabled` request in any shape, the bridge retries once
+without it and remembers that for the server; a rejected real effort is
+never dropped. The startup health check reports the switch and warns when a
+setting cannot be sent. There are no defaults: the bridge refuses to start
+when `OpenAICompatible.BaseUrl` or `LLMChatter.Model` is empty, and the
+model ID is sent verbatim without alias mapping. Structured output sends a
+plain `json_schema` `response_format`, so enable it only when the server
+supports that. `LabelModel` works on this provider like any other. Setting
 `LLMChatter.QuickAnalyze.Provider = openai_compatible` while the main
-provider differs requires `LLMChatter.QuickAnalyze.Model` as well; a
-missing URL or model stops the bridge at startup and the health check
-reports it, instead of silently analysing on the main provider.
+provider differs requires `LLMChatter.QuickAnalyze.Model` as well; a missing
+URL or model stops the bridge at startup and the health check reports it,
+instead of silently analysing on the main provider.
 
 ### System prompt support
 

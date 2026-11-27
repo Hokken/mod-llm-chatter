@@ -32,8 +32,10 @@ from llm_providers import (  # noqa: F401
     compatible_reasoning_token_multiplier,
     extract_anthropic_text,
     extract_chat_text,
+    describe_openai_compatible_reasoning,
     openai_compatible_client_kwargs,
     openai_compatible_target_error,
+    openai_compatible_target_scope,
     openrouter_headers,
     resolve_model,
 )
@@ -206,7 +208,7 @@ def read_structured_response(response, provider, contract, diagnostics):
 
 def structured_completion(operation, kwargs, provider, model, contract,
                           diagnostics, active_logger=None,
-                          reasoning_token_multiplier=1):
+                          reasoning_token_multiplier=1, target_scope=None):
     """Shared text/vision transport, preserving existing bounded retries."""
     schema_id, schema = schema_for(contract)
     diagnostics['schema_id'] = schema_id
@@ -228,6 +230,7 @@ def structured_completion(operation, kwargs, provider, model, contract,
             observed_operation, request, provider, model,
             active_logger or logger,
             reasoning_token_multiplier=reasoning_token_multiplier,
+            target_scope=target_scope,
         )
     return read_structured_response(response, provider, contract, diagnostics)
 
@@ -435,15 +438,19 @@ def _call_target(client, prompt, config, provider, model, max_tokens,
             )
             operation = client.messages.create
         multiplier = compatible_reasoning_token_multiplier(provider, config)
+        # Main and independent QuickAnalyze openai_compatible targets
+        # both use OpenAICompatible.BaseUrl; learned corrections stay
+        # with that server.
+        scope = openai_compatible_target_scope(provider, config)
         if enabled and contract:
             result = structured_completion(
                 operation, kwargs, provider, model, contract, diagnostics,
-                reasoning_token_multiplier=multiplier,
+                reasoning_token_multiplier=multiplier, target_scope=scope,
             )
         elif compatible:
             response = create_chat_completion(
                 operation, kwargs, provider, model, logger,
-                reasoning_token_multiplier=multiplier,
+                reasoning_token_multiplier=multiplier, target_scope=scope,
             )
             result = extract_chat_text(response, label)
         else:
