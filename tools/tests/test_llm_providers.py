@@ -58,6 +58,27 @@ class ChatterProviderDefaultsTests(unittest.TestCase):
                 self.assertEqual(
                     request.get('reasoning_effort') == 'none', expected)
 
+    def test_templates_ship_the_compatible_reasoning_keys_inert(self):
+        from chatter_shared import parse_config
+        conf = Path(__file__).resolve().parents[2] / 'conf'
+        for path in (conf / 'mod_llm_chatter.conf.dist',
+                     conf / 'presets' / 'mod_ll_chatter_quieter.conf.dist'):
+            with self.subTest(template=path.name):
+                template = parse_config(str(path))
+                keys = {key: template[key] for key in (
+                    'LLMChatter.OpenAICompatible.ReasoningEffort',
+                    'LLMChatter.OpenAICompatible.ReasoningFormat')}
+                self.assertEqual(keys, {
+                    'LLMChatter.OpenAICompatible.ReasoningEffort': '',
+                    'LLMChatter.OpenAICompatible.ReasoningFormat':
+                        'reasoning_effort',
+                })
+                self.assertEqual(
+                    llm_providers.build_compatible_chat_request(
+                        'openai_compatible', 'm', [], keys, 350),
+                    llm_providers.build_compatible_chat_request(
+                        'openai_compatible', 'm', [], {}, 350))
+
     def test_unknown_prefix_is_rejected(self):
         with self.assertRaises(KeyError):
             llm_providers.effective_max_tokens(

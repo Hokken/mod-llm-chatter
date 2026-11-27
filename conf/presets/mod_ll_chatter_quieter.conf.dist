@@ -563,6 +563,35 @@ LLMChatter.OpenAICompatible.BaseUrl = http://host.docker.internal:8080/v1
 #
 LLMChatter.OpenAICompatible.ApiKey =
 
+#
+#   LLMChatter.OpenAICompatible.ReasoningEffort
+#       Optional reasoning switch for the server. Leave empty to send
+#       nothing and keep the server's default. "none" asks a hybrid model
+#       to answer without reasoning; other values (low, high, ...) are
+#       passed through without validation. How it is sent is chosen by
+#       OpenAICompatible.ReasoningFormat, because servers disagree.
+#       Format: an unquoted effort name supported by your server.
+#       Default: (empty)
+#
+LLMChatter.OpenAICompatible.ReasoningEffort =
+
+#
+#   LLMChatter.OpenAICompatible.ReasoningFormat
+#       How OpenAICompatible.ReasoningEffort is sent:
+#         reasoning_effort  top-level "reasoning_effort" (OpenAI style;
+#                           llama.cpp, vLLM, LM Studio)
+#         reasoning         {"reasoning": {"effort": ...}} (OpenRouter
+#                           style gateways)
+#         thinking          {"thinking": {"type": "disabled"}} (DeepSeek
+#                           style); only the effort "none" can be sent
+#       If the server rejects a "none" (or "disabled") request, the bridge
+#       retries once without it and remembers that for this server. A real
+#       effort is never dropped: the request fails and the bridge log names
+#       these settings.
+#       Default: reasoning_effort
+#
+LLMChatter.OpenAICompatible.ReasoningFormat = reasoning_effort
+
 ###############################################################################
 # OLLAMA SETTINGS [BRIDGE] (only needed if Provider = ollama)
 ###############################################################################

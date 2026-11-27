@@ -4,8 +4,9 @@ Turns a module's flat config dict into provider request options: the
 OpenAI-compatible request shape (token field, temperature, reasoning,
 Google and OpenRouter options), Anthropic thinking and budget options,
 generic openai_compatible client settings, OpenRouter attribution
-headers, model aliases and response text extraction. Clients, call loops,
-prompts and logging policy stay in each module.
+headers, model aliases and response text extraction (including
+strip_reasoning_wrappers, defined in llm_compat and re-exported here).
+Clients, call loops, prompts and logging policy stay in each module.
 
 Every function reads keys under a module prefix (keyword-only `prefix`,
 'LLMChatter' or 'LLMGuide'). Fallbacks that differ between the modules
@@ -19,13 +20,29 @@ llm_compat.
 """
 
 import logging
+import threading
 
-from llm_compat import (
+from llm_compat import (  # noqa: F401 - strip_reasoning_wrappers re-export
     build_chat_options,
     needs_reasoning_token_multiplier,
+    strip_reasoning_wrappers,
 )
 
 logger = logging.getLogger(__name__)
+
+# Wire shapes for OpenAICompatible.ReasoningEffort on generic servers.
+COMPATIBLE_REASONING_FORMATS = ('reasoning_effort', 'reasoning', 'thinking')
+_warned_settings = set()
+_warned_settings_lock = threading.Lock()
+
+
+def _warn_once(key, message, *args):
+    """Log a configuration warning once per process."""
+    with _warned_settings_lock:
+        if key in _warned_settings:
+            return
+        _warned_settings.add(key)
+    logger.warning(message, *args)
 
 GOOGLE_OPENAI_BASE_URL = (
     'https://generativelanguage.googleapis.com/v1beta/openai/'
@@ -234,6 +251,126 @@ def _apply_openrouter_options(kwargs, config, prefix):
     kwargs['extra_body'] = {'reasoning': reasoning}
 
 
+def reset_setting_warnings():
+    """Forget which configuration warnings were logged (focused tests)."""
+    with _warned_settings_lock:
+        _warned_settings.clear()
+
+
+def _unsendable_reasoning_warning(config, prefix):
+    """Return (warn-once key, message, args) for an unsendable setting."""
+    effort_key = f'{prefix}.OpenAICompatible.ReasoningEffort'
+    format_key = f'{prefix}.OpenAICompatible.ReasoningFormat'
+    effort = str(config.get(effort_key, '')).strip()
+    if not effort:
+        return None
+    wire_format = str(config.get(
+        format_key, 'reasoning_effort'
+    )).strip().lower() or 'reasoning_effort'
+    if wire_format not in COMPATIBLE_REASONING_FORMATS:
+        return (
+            ('unknown-format', format_key, wire_format),
+            "Unknown %s %r; reasoning setting not sent. Use one of: %s.",
+            (format_key, wire_format,
+             ', '.join(COMPATIBLE_REASONING_FORMATS)),
+        )
+    if wire_format == 'thinking' and effort.lower() != 'none':
+        return (
+            ('thinking-effort', format_key, effort.lower()),
+            "%s = thinking can only switch reasoning off; %s = %r is "
+            "not sent. Use none, or another ReasoningFormat.",
+            (format_key, effort_key, effort),
+        )
+    return None
+
+
+def warn_unsendable_openai_compatible_reasoning(
+    config, *, prefix='LLMChatter',
+):
+    """Log, once per process, why the reasoning setting is not sent.
+
+    Startup diagnostics and request building share this warning, so a
+    bad setting is reported exactly once. Returns True when unsendable.
+    """
+    warning = _unsendable_reasoning_warning(config, prefix)
+    if warning is None:
+        return False
+    key, message, args = warning
+    _warn_once(key, message, *args)
+    return True
+
+
+def _apply_openai_compatible_options(kwargs, config, prefix):
+    """Attach the opt-in reasoning switch of a generic compatible server.
+
+    OpenAICompatible.ReasoningEffort empty sends nothing. Its wire shape
+    comes from OpenAICompatible.ReasoningFormat because servers disagree:
+      reasoning_effort  top-level reasoning_effort (OpenAI style)
+      reasoning         extra_body {"reasoning": {"effort": ...}}
+      thinking          extra_body {"thinking": {"type": "disabled"}};
+                        only the effort "none" can be expressed
+    """
+    effort_key = f'{prefix}.OpenAICompatible.ReasoningEffort'
+    format_key = f'{prefix}.OpenAICompatible.ReasoningFormat'
+    effort = str(config.get(effort_key, '')).strip()
+    if not effort:
+        return
+    if effort.lower() == 'none':
+        effort = 'none'
+    if warn_unsendable_openai_compatible_reasoning(config, prefix=prefix):
+        return
+    wire_format = str(config.get(
+        format_key, 'reasoning_effort'
+    )).strip().lower() or 'reasoning_effort'
+    if wire_format == 'reasoning_effort':
+        kwargs['reasoning_effort'] = effort
+        return
+    extra = dict(kwargs.get('extra_body') or {})
+    if wire_format == 'reasoning':
+        extra['reasoning'] = {'effort': effort}
+    else:
+        extra['thinking'] = {'type': 'disabled'}
+    kwargs['extra_body'] = extra
+
+
+def describe_openai_compatible_reasoning(config, *, prefix='LLMChatter'):
+    """Return (sendable, text) describing the generic reasoning switch.
+
+    (True, None) when OpenAICompatible.ReasoningEffort is empty (nothing
+    is sent). For diagnostics such as startup logs and health checks.
+    """
+    effort = str(config.get(
+        f'{prefix}.OpenAICompatible.ReasoningEffort', ''
+    )).strip()
+    if not effort:
+        return True, None
+    wire_format = str(config.get(
+        f'{prefix}.OpenAICompatible.ReasoningFormat', 'reasoning_effort'
+    )).strip().lower() or 'reasoning_effort'
+    if wire_format not in COMPATIBLE_REASONING_FORMATS:
+        return False, (
+            f"unknown ReasoningFormat {wire_format!r}; nothing is sent "
+            f"(use {', '.join(COMPATIBLE_REASONING_FORMATS)})"
+        )
+    if wire_format == 'thinking' and effort.lower() != 'none':
+        return False, (
+            f"ReasoningFormat thinking can only send effort none; "
+            f"{effort!r} is not sent"
+        )
+    return True, f"reasoning effort {effort!r} sent as {wire_format}"
+
+
+def openai_compatible_target_scope(provider, config, *, prefix='LLMChatter'):
+    """Return the override-cache scope of a target: its base URL or None.
+
+    Pass it as llm_compat.create_chat_completion(target_scope=...), so
+    corrections learned on one generic server never apply to another.
+    """
+    if provider != 'openai_compatible':
+        return None
+    return openai_compatible_client_kwargs(config, prefix=prefix)['base_url']
+
+
 def openai_compatible_client_kwargs(config, *, prefix='LLMChatter'):
     """Build OpenAI client kwargs for a generic compatible server.
 
@@ -395,6 +532,8 @@ def build_compatible_chat_request(
         config, f'{prefix}.Ollama.DisableThinking', '1', prefix=prefix,
     ):
         kwargs['reasoning_effort'] = 'none'
+    elif provider == 'openai_compatible':
+        _apply_openai_compatible_options(kwargs, config, prefix)
     return kwargs
 
 

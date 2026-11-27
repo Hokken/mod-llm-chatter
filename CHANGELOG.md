@@ -1,5 +1,23 @@
 # Changelog
 
+### 2026-11-27 - Reasoning Switch for OpenAI-Compatible Servers
+
+* **New, optional**: `LLMChatter.OpenAICompatible.ReasoningEffort` (empty by
+  default) with `LLMChatter.OpenAICompatible.ReasoningFormat`
+  (`reasoning_effort`, `reasoning` or `thinking`) asks a hybrid model on a
+  generic server to answer without reasoning, in the wire shape that server
+  expects. A rejected `none`/`disabled` request is retried once without it and
+  remembered for that server; a real effort is never dropped. Added to both
+  config templates. The startup health check shows the setting and warns when
+  it cannot be sent (an unknown format, or a real effort with the `thinking`
+  format).
+* **Shared with mod-llm-guide**: `tools/llm_compat.py` gains an opt-in
+  one-retry policy for cut-off or empty answers and
+  `strip_reasoning_wrappers()`. The chatter does not use them; its requests
+  and replies are unchanged. Corrections learned from an `openai_compatible`
+  server's rejections are now kept per base URL.
+* No behaviour change with the default settings; no database changes.
+
 ### 2026-11-27 - Provider Request Builder Shared With mod-llm-guide
 
 * The provider request building (OpenAI-compatible request options,
