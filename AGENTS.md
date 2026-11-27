@@ -36,6 +36,10 @@ Follow the current ownership map for C++ (`src/`) and Python (`tools/`).
 Each file should have a clear ownership domain. New features or subsystems
 get their own file(s); shared utilities belong in a dedicated shared file.
 
+`tools/llm_compat.py` is mirrored verbatim in mod-llm-guide. Change both
+copies together and keep it free of module-specific config keys;
+`tools/tests/test_shared_mirror.py` enforces the mirror.
+
 ## Contributor Code Review
 
 This section applies specifically to mod-llm-chatter contributions. It does

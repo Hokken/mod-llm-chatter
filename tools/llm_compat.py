@@ -4,6 +4,10 @@ Provider APIs expose a common Chat Completions shape, but individual
 models do not accept every optional parameter.  This module keeps those
 differences out of the feature call sites and learns narrowly-scoped
 fallbacks when a provider explicitly rejects a parameter.
+
+Mirrored verbatim in mod-llm-chatter and mod-llm-guide (tools/). Change
+both copies in the same release; tests/test_shared_mirror.py enforces it.
+Keep it free of module-specific config keys and imports.
 """
 
 import logging
@@ -521,7 +525,7 @@ def _warn_openrouter_reasoning_routing(
         "OpenRouter has no endpoint for %s that accepts reasoning effort "
         "%r together with the other required parameters (such as the "
         "structured-output JSON schema). Choose a model that supports "
-        "both, or clear LLMChatter.OpenRouter.ReasoningEffort.",
+        "both, or clear the module's OpenRouter.ReasoningEffort setting.",
         model,
         effort,
     )
