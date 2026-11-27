@@ -683,6 +683,8 @@ handler map.
 - `tools/talent_data.py`
 - `tools/llm_compat.py` - model capability profiles and parameter
   rejection recovery
+- `tools/llm_providers.py` - config-driven provider request building,
+  shared verbatim with mod-llm-guide
 - `tools/chatter_structured.py` - structured output contracts
 - `tools/chatter_mode.py` - normal/roleplay voice rules
 - `tools/chatter_general_length.py` - General player-reply length bands
@@ -1025,25 +1027,26 @@ Provider behavior:
   parameter plus a `/no_think` fallback
 
 The shared `llm_compat.py` layer owns cross-model parameter capability
-selection and the narrow unsupported-parameter recovery path. Provider
-extensions remain in `chatter_llm.py`, keeping model quirks out of the
-feature and prompt modules.
+selection and the narrow unsupported-parameter recovery path. The shared
+`llm_providers.py` turns the provider settings into request options.
+Both files are mirrored verbatim in mod-llm-guide. Clients, prompts and
+call dispatch remain in `chatter_llm.py`, keeping model quirks out of
+the feature and prompt modules.
 
 When a plain string is passed to `call_llm()` instead of
 `PromptParts`, the entire prompt is sent as a single user message
 (backward-compatible behavior).
 
-### Key helpers in `chatter_llm.py`
+### Key helpers in `chatter_llm.py` and `llm_providers.py`
 
 | Function | Purpose |
 |---|---|
 | `_split_prompt()` | Returns a `PromptParts` object's stored system and user parts, or `(None, text)` for a plain string |
 | `_build_chat_messages()` | Assembles the provider-specific messages array |
 | `_ollama_user_msg()` | Formats the user message for Ollama's chat API |
-| `_apply_google_options()` | Applies Gemini reasoning/thinking settings for OpenAI compatibility |
-| `_apply_openrouter_options()` | Applies opt-in OpenRouter reasoning settings |
-| `_openrouter_headers()` | Builds optional OpenRouter attribution headers |
-| `build_compatible_chat_request()` | Builds the shared production request used by normal calls, quick analysis, and the health probe |
+| `llm_providers.build_compatible_chat_request()` | Builds the shared production request used by normal calls, quick analysis, and the health probe, including Gemini reasoning/thinking and opt-in OpenRouter reasoning settings |
+| `llm_providers.anthropic_request_options()` | Anthropic output budget plus optional `temperature` / `thinking` fields |
+| `llm_providers.openrouter_headers()` | Builds optional OpenRouter attribution headers |
 | `llm_compat.build_chat_options()` | Selects safe token, sampling, and reasoning parameters for a provider/model target |
 | `llm_compat.create_chat_completion()` | Retries explicit parameter rejections and caches the learned correction |
 

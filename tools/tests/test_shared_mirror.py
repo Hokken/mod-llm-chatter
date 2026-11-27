@@ -22,6 +22,7 @@ SIBLINGS = {
 # Files under tools/ that must stay byte-identical in both modules.
 MIRRORED_FILES = (
     'llm_compat.py',
+    'llm_providers.py',
     'tests/test_shared_mirror.py',
 )
 

@@ -152,9 +152,10 @@ it.
   C++ code lives here
 - Runtime code changes belong in the module repo
 - This architecture doc lives in `docs/` inside the module repo
-- **Files shared with mod-llm-guide**: `tools/llm_compat.py` is
-  mirrored verbatim in mod-llm-guide, so each module still installs on
-  its own. Change both copies in the same release;
+- **Files shared with mod-llm-guide**: `tools/llm_compat.py` and
+  `tools/llm_providers.py` are mirrored verbatim in mod-llm-guide, so
+  each module still installs on its own. Change both copies in the same
+  release;
   `tools/tests/test_shared_mirror.py` (identical in both modules) fails
   when the copies differ and is skipped when the sibling module is not
   checked out alongside
@@ -921,35 +922,40 @@ It carries the legacy prompt parts and optional response metadata:
    auto-detects `PromptParts` via `_split_prompt()`.
 3. Provider dispatch:
    - **Anthropic**: native `system=` parameter + user message, built by
-     the shared `build_anthropic_request()` that the bridge, the startup
-     health probe and the host screenshot agent all use. Sampling
-     temperature and the optional `LLMChatter.Anthropic.Thinking` mode
-     are sent through `extra_body` for Anthropic SDK v1 compatibility;
-     `_effective_max_tokens()` applies
+     `build_anthropic_request()` in `chatter_llm.py`, which the bridge,
+     the startup health probe and the host screenshot agent all use. Its
+     budget and optional fields come from the shared
+     `llm_providers.anthropic_request_options()`: sampling temperature
+     and the optional `LLMChatter.Anthropic.Thinking` mode are sent
+     through `extra_body` for Anthropic SDK v1 compatibility, and
+     `effective_max_tokens()` applies
      `LLMChatter.Anthropic.MaxTokensMultiplier`.
      `llm_compat.create_anthropic_message()` drops an explicitly
      rejected `temperature` or `thinking` field, retries, and caches
      the correction for that model until the process restarts.
-     `extract_anthropic_text()` joins text blocks only, because models
-     that think by default can return `thinking` blocks first
+     `llm_providers.extract_anthropic_text()` joins text blocks only,
+     because models that think by default can return `thinking` blocks
+     first
    - **OpenAI / Google / OpenRouter / Ollama / openai_compatible**:
      system role message +
-     user role message; `llm_compat.py` selects the token field and
+     user role message, built by
+     `llm_providers.build_compatible_chat_request()`; `llm_compat.py`
+     selects the token field and
      optional parameters from a conservative model capability profile
      resolved through one ordered model-rule table; parameter selection
      and reasoning-token budgets consume the same resolved capabilities
    - **Modern OpenAI reasoning models**: use
      `max_completion_tokens`, coordinate temperature with reasoning
      effort, and apply `LLMChatter.OpenAI.ReasoningEffort` only when
-     compatible; `_effective_max_tokens()` applies the OpenAI multiplier
+     compatible; `effective_max_tokens()` applies the OpenAI multiplier
      whenever hidden reasoning may consume the output budget
    - **New or unrecognized models**: start with safe parameters; an
      explicit provider rejection can remove `temperature` or
      `reasoning_effort`, or switch the token-limit field, retry the
      rejected call, and cache that correction for the process lifetime
-   - **OpenRouter reasoning**: `_apply_openrouter_options()` adds the
+   - **OpenRouter reasoning**: `llm_providers.py` adds the
      opt-in `reasoning` object to normal and quick-analysis requests;
-     `_effective_max_tokens()` applies its multiplier only while an
+     `effective_max_tokens()` applies its multiplier only while an
      effort other than `none` is enabled
    - **openai_compatible**: a generic server; the client gets only the
      base URL and key from `openai_compatible_client_kwargs()`, requests
@@ -1415,7 +1421,8 @@ This asymmetry is known and acceptable in the shipped source state.
 | `tools/chatter_mode.py` | Canonical normal/RP playerbot identity and channel voice rules, plus mode-invariant NPC guidance |
 | `tools/chatter_text.py` | Parsing, sanitization, anti-repetition, and chat length limiting. Never slice LLM chat output by hand; use `shorten_chat_message()` or `shorten_chat_question()` from this file. |
 | `tools/chatter_structured.py` | Global structured-output flag, immutable response contracts, stable schema generation, strict local validation and legacy-shape normalization. No SDK or delivery logic. |
-| `tools/chatter_llm.py` | Provider/model calls for Anthropic, OpenAI, Google Gemini, OpenRouter, Ollama, and generic OpenAI-compatible servers (`openai_compatible_client_kwargs()`, `openai_compatible_target_error()`); `get_llm_client()` shared client factory; `_split_prompt()`, `_build_chat_messages()`, `_ollama_user_msg()`, `_apply_google_options()`, `_apply_openrouter_options()`, `_openrouter_headers()` for system/user prompt separation and provider tuning; delegates cross-model parameter selection to `llm_compat.py`; `label=` param logs every call via `chatter_request_logger` |
+| `tools/chatter_llm.py` | Provider/model calls for Anthropic, OpenAI, Google Gemini, OpenRouter, Ollama, and generic OpenAI-compatible servers; `get_llm_client()` shared client factory; `_split_prompt()`, `_build_chat_messages()`, `_ollama_user_msg()` for system/user prompt separation; `build_anthropic_request()`; structured output, `LabelModel` and QuickAnalyze targets; builds requests through `llm_providers.py` and re-exports its helpers for existing imports; `label=` param logs every call via `chatter_request_logger` |
+| `tools/llm_providers.py` | Config-driven request building shared with mod-llm-guide: `build_compatible_chat_request()`, `anthropic_request_options()`, `effective_max_tokens()`, Google and OpenRouter options, `openai_compatible_client_kwargs()` / `openai_compatible_target_error()`, `openrouter_headers()`, `resolve_model()`, response text extraction, provider base URLs; keys read under a `prefix`, per-module fallbacks in `_MODULE_DEFAULTS`; mirrored verbatim in mod-llm-guide (see Repository Boundaries) |
 | `tools/chatter_db.py` | DB access, inserts, zone/cache queries, `any_real_players_online()`, stale-group cleanup, and global group/Guild session cleanup. Owns `get_race_name()`: `RACE_NAMES`, then the races the worldserver wrote to `llm_chatter_race_names` (`load_race_names()`) |
 | `tools/chatter_links.py` | WoW link parsing and prompt-side link enrichment for player messages |
 | `tools/chatter_prompts.py` | Ambient/event prompt builders; twist and spice gating (`configure_prompt_flavor()`) |
