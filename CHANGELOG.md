@@ -1,5 +1,13 @@
 # Changelog
 
+### 2026-11-27 - Quieter Anthropic SDK Logs
+
+* The bridge log no longer shows an "HTTP Request: POST ..." line for every
+  Anthropic call. The Anthropic 1.x SDK logs through `httpx2`, which the
+  existing `httpx`/`openai` suppression did not cover; `httpx2` and
+  `anthropic` are now kept at warnings and errors too, as in mod-llm-guide.
+* No behaviour, configuration or database changes.
+
 ### 2026-11-27 - Reasoning Switch for OpenAI-Compatible Servers
 
 * **New, optional**: `LLMChatter.OpenAICompatible.ReasoningEffort` (empty by

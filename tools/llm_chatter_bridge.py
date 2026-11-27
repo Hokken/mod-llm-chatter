@@ -118,10 +118,11 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Suppress noisy HTTP request logging from OpenAI/httpx
-# (fires on every Ollama API call)
-logging.getLogger("httpx").setLevel(logging.WARNING)
-logging.getLogger("openai").setLevel(logging.WARNING)
+# Suppress the SDKs' per-request HTTP logging (it fires on every call and
+# can include a gateway URL). httpx2 and anthropic cover the Anthropic 1.x
+# SDK; warnings and errors still log. mod-llm-guide does the same.
+for _sdk_logger in ("httpx", "httpx2", "openai", "anthropic"):
+    logging.getLogger(_sdk_logger).setLevel(logging.WARNING)
 
 
 # =============================================================================
