@@ -3,11 +3,14 @@
  */
 
 #include "LLMChatterProximity.h"
+#include "LLMChatterReactivity.h"
 
 #include "LLMChatterBossDialogue.h"
 #include "LLMChatterConfig.h"
 #include "LLMChatterGroup.h"
+#include "LLMChatterGroupAwareness.h"
 #include "LLMChatterReplyHold.h"
+#include "LLMChatterSceneClosure.h"
 #include "LLMChatterShared.h"
 
 #include "CellImpl.h"
@@ -1120,29 +1123,44 @@ NamedCandidateMatch FindNamedCandidate(
     return findBest(false);
 }
 
+// Scenes closed because a speaker's group changed. Kept while a
+// reply queued for one could still be delivered (the reply event's
+// configured lifetime plus the delivery window), so it is dropped
+// instead of spoken.
+static LLMChatterSceneClosure::ClosedScenes _closedScenes;
+// Matches the expired_before_delivery cutoff in LLMChatterDelivery.cpp.
+constexpr time_t kMessageDeliveryWindowSeconds = 60;
+
+time_t ClosedSceneMemorySeconds()
+{
+    return static_cast<time_t>(std::max<uint32>(
+               sLLMChatterConfig->_proxDirectedExpirySeconds,
+               sLLMChatterConfig->_eventExpirationSeconds))
+        + kMessageDeliveryWindowSeconds;
+}
+
+void EraseSceneAt(std::map<uint32, ProximityScene>::iterator& it)
+{
+    auto pit = _playerScenes.find(it->second.playerGuid);
+    if (pit != _playerScenes.end())
+    {
+        auto& ids = pit->second;
+        ids.erase(
+            std::remove(ids.begin(), ids.end(), it->first),
+            ids.end());
+        if (ids.empty())
+            _playerScenes.erase(pit);
+    }
+    it = _activeScenes.erase(it);
+}
+
 void EvictExpiredScenes()
 {
     for (auto it = _activeScenes.begin();
          it != _activeScenes.end();)
     {
         if (it->second.IsExpired())
-        {
-            auto pit =
-                _playerScenes.find(
-                    it->second.playerGuid);
-            if (pit != _playerScenes.end())
-            {
-                auto& ids = pit->second;
-                ids.erase(
-                    std::remove(
-                        ids.begin(), ids.end(),
-                        it->first),
-                    ids.end());
-                if (ids.empty())
-                    _playerScenes.erase(pit);
-            }
-            it = _activeScenes.erase(it);
-        }
+            EraseSceneAt(it);
         else
             ++it;
     }
@@ -1180,7 +1198,9 @@ std::string BuildBotParticipantJson(Player* bot)
         + ChatterJsonEscape(GetChatterClassName(bot->getClass()))
         + "\",\"race\":\""
         + ChatterJsonEscape(GetRaceName(bot->getRace()))
-        + "\",\"role\":\"bot\"}";
+        + "\",\"role\":\"bot\""
+        + ",\"group\":" + BuildSpeakerGroupJson(bot)
+        + "}";
 }
 
 // A creature has no race of its own; humanoid NPCs take one
@@ -1538,11 +1558,14 @@ struct NearbyEntry
     // Empty when unknown, or when several nearby candidates share
     // this name, so one entity's gender never labels another.
     std::string gender;
+    // NPC scenes may only turn to other NPCs, never to bots.
+    bool isNPC = false;
 };
 
 // The nearby (non-speaking) people a prompt may mention: speakers and
 // the excluded candidate skipped, names deduplicated, at most four.
-// Both nearby_names and nearby_genders are built from this list.
+// nearby_names, nearby_npc_names and nearby_genders are all built
+// from this list.
 std::vector<NearbyEntry> CollectNearbyEntries(
     std::vector<ProximityCandidate> const& allCandidates,
     std::vector<ProximityCandidate> const& speakers,
@@ -1589,6 +1612,7 @@ std::vector<NearbyEntry> CollectNearbyEntries(
             break;
         NearbyEntry entry;
         entry.name = c.name;
+        entry.isNPC = c.isNPC;
         if (nameCounts[key] == 1)
         {
             entry.gender = c.isNPC
@@ -1614,6 +1638,24 @@ std::string BuildNearbyNamesJson(
     return json;
 }
 
+std::string BuildNearbyNpcNamesJson(
+    std::vector<NearbyEntry> const& entries)
+{
+    std::string json = "[";
+    bool first = true;
+    for (auto const& entry : entries)
+    {
+        if (!entry.isNPC)
+            continue;
+        if (!first)
+            json += ",";
+        json += "\"" + ChatterJsonEscape(entry.name) + "\"";
+        first = false;
+    }
+    json += "]";
+    return json;
+}
+
 std::string BuildNearbyGendersJson(
     std::vector<NearbyEntry> const& entries)
 {
@@ -1631,6 +1673,19 @@ std::string BuildNearbyGendersJson(
     }
     json += "}";
     return json;
+}
+
+// The playerbot speakers of a scene, for the speaker_groups guard.
+std::vector<Player*> SpeakerBots(
+    std::vector<ProximityCandidate> const& speakers)
+{
+    std::vector<Player*> bots;
+    for (ProximityCandidate const& speaker : speakers)
+    {
+        if (!speaker.isNPC && speaker.bot)
+            bots.push_back(speaker.bot);
+    }
+    return bots;
 }
 
 std::string BuildBaseEventJson(
@@ -1684,6 +1739,8 @@ std::string BuildBaseEventJson(
             playerAddressed ? "true" : "false")
         + ",\"nearby_names\":"
         + BuildNearbyNamesJson(nearby)
+        + ",\"nearby_npc_names\":"
+        + BuildNearbyNpcNamesJson(nearby)
         + ",\"nearby_genders\":"
         + BuildNearbyGendersJson(nearby)
         + ",\"line_delay_seconds\":"
@@ -1694,6 +1751,7 @@ std::string BuildBaseEventJson(
         + std::to_string(maxLines)
         + ",\"participants\":"
         + BuildParticipantsJson(speakers, player)
+        + "," + BuildSpeakerGroupsField(SpeakerBots(speakers))
         + "}";
 }
 
@@ -1702,7 +1760,7 @@ bool QueueProximityEvent(
     std::vector<ProximityCandidate> const& speakers,
     std::vector<ProximityCandidate> const& allCandidates,
     bool playerAddressed, uint32 maxLines,
-    std::string const& screenshotFields = "")
+    std::string const& extraFields = "")
 {
     if (!player || speakers.empty())
         return false;
@@ -1721,8 +1779,8 @@ bool QueueProximityEvent(
     std::string json = BuildBaseEventJson(
         player, speakers, allCandidates,
         playerAddressed, maxLines);
-    if (!screenshotFields.empty())
-        json.insert(json.size() - 1, "," + screenshotFields);
+    if (!extraFields.empty())
+        json.insert(json.size() - 1, "," + extraFields);
     std::string escaped = EscapeString(json);
 
     QueueChatterEvent(
@@ -2145,9 +2203,21 @@ void MaybeQueueProximityScene(Player* player)
 
     uint32 effectiveChance =
         ComputeEffectiveChance(player);
-    if (effectiveChance == 0
-        || urand(1, 100) > effectiveChance)
+    bool rolled = effectiveChance != 0
+        && urand(1, 100) <= effectiveChance;
+    // A new rumor is told at the first chance, so it does not wait
+    // for the ambient roll. Entity cooldowns still apply. The bridge
+    // never tells a rumor inside an instance, so none skips the roll
+    // there.
+    Map* scanMap = player->GetMap();
+    bool freshRumor = scanMap && !scanMap->Instanceable()
+        && HasFreshRumorHere(player);
+    if (!rolled && !freshRumor)
         return;
+    // A scene that exists only for the rumor: the bridge skips it
+    // when it cannot tell one, rather than making small talk.
+    std::string const rumorForced =
+        rolled ? "" : "\"rumor_forced\":true";
 
     float radius = static_cast<float>(
         sLLMChatterConfig
@@ -2156,6 +2226,26 @@ void MaybeQueueProximityScene(Player* player)
     CollectNearbyBots(player, radius, candidates, true);
     CollectNearbyNPCs(player, radius, candidates);
     DeduplicateCandidates(candidates);
+
+    if (freshRumor)
+    {
+        // Only NPCs tell rumors, and no enemy tells them.
+        std::vector<ProximityCandidate> tellers;
+        for (auto const& candidate : candidates)
+        {
+            if (!candidate.isNPC)
+                continue;
+            std::string const disposition =
+                GetNPCDisposition(candidate.npc, player);
+            if (disposition == "friendly"
+                || disposition == "neutral")
+                tellers.push_back(candidate);
+        }
+        if (!tellers.empty())
+            candidates = std::move(tellers);
+        else if (!rolled)
+            return;
+    }
 
     if (candidates.empty())
         return;
@@ -2207,7 +2297,8 @@ void MaybeQueueProximityScene(Player* player)
             speakers,
             candidates,
             playerAddressed,
-            maxLines);
+            maxLines,
+            rumorForced);
         return;
     }
 
@@ -2219,7 +2310,8 @@ void MaybeQueueProximityScene(Player* player)
         speaker,
         candidates,
         playerAddressed,
-        1);
+        1,
+        rumorForced);
 }
 
 ProximityScene* FindBestScene(Player* player)
@@ -2903,7 +2995,18 @@ void HandleProximityPlayerSay(
                 ? GetProximityNPCQualificationLabel(
                     GetProximityNPCQualification(
                         responderCreature)) : "")
-        + "}";
+        + "\"";
+    Player* responderBot =
+        scene->lastSpeakerIsNPC ? nullptr : target->ToPlayer();
+    if (responderBot)
+    {
+        json += ",\"responder_group\":"
+            + BuildSpeakerGroupJson(responderBot);
+    }
+    json += "," + BuildSpeakerGroupsField(
+        responderBot ? std::vector<Player*>{responderBot}
+                     : std::vector<Player*>{});
+    json += "}";
 
     QueueChatterEvent(
         "proximity_reply",
@@ -3254,6 +3357,27 @@ bool HandleProximityPartyBotEmoteWitness(
         "player_inclusive", false, isCustom);
 }
 
+void CloseProximityScene(uint32 sceneId)
+{
+    if (!sceneId)
+        return;
+
+    _closedScenes.Close(
+        sceneId, time(nullptr), ClosedSceneMemorySeconds());
+
+    auto it = _activeScenes.find(sceneId);
+    if (it != _activeScenes.end())
+        EraseSceneAt(it);
+}
+
+bool IsProximityRowInClosedScene(
+    uint32 eventId, uint32 originSceneId)
+{
+    _closedScenes.Prune(time(nullptr), ClosedSceneMemorySeconds());
+    return LLMChatterSceneClosure::RowBelongsToClosedScene(
+        _closedScenes, eventId, originSceneId);
+}
+
 void RecordDeliveredProximityLine(
     uint32 eventId, uint32 playerGuid,
     uint32 zoneId, uint32 mapId,
@@ -3263,6 +3387,11 @@ void RecordDeliveredProximityLine(
     std::string const& message)
 {
     if (!eventId || !playerGuid)
+        return;
+
+    // A scene closed because a speaker's group changed is never
+    // recreated by a late row of it.
+    if (_closedScenes.IsClosed(eventId))
         return;
 
     EvictExpiredScenes();

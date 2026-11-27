@@ -5,6 +5,7 @@
 #include "LLMChatterShared.h"
 
 #include "LLMChatterConfig.h"
+#include "LLMChatterBotSource.h"
 #include "Channel.h"
 #include "ChannelMgr.h"
 #include "Chat.h"
@@ -306,7 +307,7 @@ uint32 RollConfiguredDelay(
         sLLMChatterConfig->*maxMember);
 }
 
-constexpr std::array<EventPriorityRule, 48>
+constexpr std::array<EventPriorityRule, 49>
     kTierPriorityRules = {{
         {"bot_group_combat",        PRIORITY_CRITICAL},
         {"bot_group_spell_cast",    PRIORITY_CRITICAL},
@@ -360,6 +361,8 @@ constexpr std::array<EventPriorityRule, 48>
         {"guild_meet_greeting",     PRIORITY_HIGH},
         {"guild_join_zone_announce", PRIORITY_NORMAL},
         {"guild_npc_encounter",     PRIORITY_FILLER},
+        // Memory only: no line waits on it.
+        {"bot_group_discovery",     PRIORITY_FILLER},
     }};
 
 constexpr std::array<PredicatePriorityRule, 1>
@@ -1197,6 +1200,57 @@ bool IsGroupedWithRealPlayer(Player* player)
     }
 
     return false;
+}
+
+std::vector<Player*> GetChatterBots()
+{
+    std::vector<Player*> bots;
+    std::set<ObjectGuid> seen;
+    for (auto const& pair : sRandomPlayerbotMgr.GetAllBots())
+    {
+        LLMChatterBotSource::AppendUniqueBot(
+            bots, seen, pair.first, pair.second);
+    }
+
+    if (!sLLMChatterConfig || !sLLMChatterConfig->_altBotsEnable)
+        return bots;
+
+    // Alt bots live in their owner's holder; bot sessions are not
+    // registered with sWorldSessionMgr, so walk the owners.
+    for (auto const& pair : sWorldSessionMgr->GetAllSessions())
+    {
+        WorldSession* session = pair.second;
+        Player* owner = session ? session->GetPlayer() : nullptr;
+        if (!owner || !owner->IsInWorld() || IsPlayerBot(owner))
+            continue;
+
+        PlayerbotMgr* mgr = GET_PLAYERBOT_MGR(owner);
+        if (!mgr)
+            continue;
+
+        for (auto it = mgr->GetPlayerBotsBegin();
+             it != mgr->GetPlayerBotsEnd(); ++it)
+        {
+            if (it->second && IsPlayerBot(it->second))
+            {
+                LLMChatterBotSource::AppendUniqueBot(
+                    bots, seen, it->first, it->second);
+            }
+        }
+    }
+    return bots;
+}
+
+bool IsChatterSpeakerAllowed(Player* bot, char const** dropReason)
+{
+    LLMChatterBotSource::SpeakerVerdict verdict =
+        LLMChatterBotSource::ClassifySpeaker(
+            IsPlayerBot(bot),
+            bot && sRandomPlayerbotMgr.IsRandomBot(bot),
+            sLLMChatterConfig && sLLMChatterConfig->_altBotsEnable);
+    if (dropReason)
+        *dropReason = LLMChatterBotSource::SpeakerDropReason(verdict);
+    return verdict == LLMChatterBotSource::SpeakerVerdict::Ok;
 }
 
 void RefreshGeneralAudienceSnapshot()
@@ -2410,6 +2464,33 @@ std::string BuildBotStateJson(Player* player)
         + BuildBotTravelStateJson(player) + "}";
 }
 
+// Who in the player's group is dead or a ghost. A ghost running
+// back to its body is not travelling with the party, so travel
+// memories leave that stretch out.
+std::string BuildGroupDeathJson(Player* player)
+{
+    std::string json = std::string("\"player_dead\":")
+        + (player && !player->IsAlive() ? "true" : "false")
+        + ",\"dead_bot_guids\":[";
+    Group* group = player ? player->GetGroup() : nullptr;
+    if (group)
+    {
+        bool first = true;
+        for (auto const& slot : group->GetMemberSlots())
+        {
+            Player* member = ObjectAccessor::FindPlayer(slot.guid);
+            if (!member || member->IsAlive()
+                || !IsPlayerBot(member))
+                continue;
+            if (!first)
+                json += ",";
+            first = false;
+            json += std::to_string(member->GetGUID().GetCounter());
+        }
+    }
+    return json + "]";
+}
+
 std::string GetBotTravelMode(Player* player)
 {
     if (!player)
@@ -3027,11 +3108,8 @@ Player* FindNearbyDefenderBot(
 
     std::vector<Player*> candidates;
 
-    auto allBots =
-        sRandomPlayerbotMgr.GetAllBots();
-    for (auto& pair : allBots)
+    for (Player* bot : GetChatterBots())
     {
-        Player* bot = pair.second;
         if (!bot || !bot->IsInWorld()
             || !bot->IsAlive())
             continue;

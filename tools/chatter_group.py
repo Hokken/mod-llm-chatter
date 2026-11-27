@@ -28,6 +28,7 @@ and chatter_prompts.
 
 import logging
 import random
+import re
 import threading
 import time
 
@@ -136,6 +137,9 @@ from chatter_threads import (
     render_for_player_reply,
     report_tokens,
 )
+from chatter_party_presence import (
+    reconcile_active_groups as reconcile_presence_groups,
+)
 from chatter_themed_topics import (
     themed_candidate,
     themed_metadata,
@@ -153,7 +157,9 @@ from chatter_group_state import (
     format_chat_history,
     get_group_members,
     get_group_player_name,
+    get_group_roster,
 )
+from chatter_class_style import class_style, talent_spec_role
 from chatter_identity import config_int
 from chatter_group_handlers import (
     _maybe_talent_context,
@@ -184,9 +190,12 @@ from chatter_memory import (
     start_session,
     queue_memory,
     get_bot_memories,
+    claim_dungeon_memory,
+    insert_first_meeting,
     memory_recall_count,
     flush_session_memories,
     sanitize_memory_for_prompt,
+    memory_block_notes,
     _get_group_lock,
     _active_sessions,
 )
@@ -740,9 +749,18 @@ def process_group_event(db, client, config, event):
                 member_data,
             )
             if player_guid:
+                mem_zone, mem_map = get_player_zone(
+                    db, player_name
+                )
+                # A rejoin skips the greeting, so it only
+                # checks whether memories exist.
                 memories = get_bot_memories(
                     db, bot_guid, player_guid,
                     count=memory_recall_count(config),
+                    zone_id=mem_zone, map_id=mem_map,
+                    present=get_group_members(db, group_id),
+                    shown=not is_rejoin,
+                    config=config,
                 )
                 player_name_known = bool(memories)
                 recall_chance = int(config.get(
@@ -759,53 +777,11 @@ def process_group_event(db, client, config, event):
                 # First meeting: write a factual
                 # memory so the bot always remembers
                 if not player_name_known:
-                    pz_mem, _ = get_player_zone(
-                        db, player_name
+                    insert_first_meeting(
+                        db, bot_guid, player_guid,
+                        group_id, player_name,
+                        mem_zone, mem_map,
                     )
-                    zone_name = (
-                        get_zone_name(pz_mem)
-                        if pz_mem else None
-                    )
-                    if zone_name:
-                        mem_text = (
-                            f"Met {player_name} and"
-                            f" began adventuring"
-                            f" together in"
-                            f" {zone_name}."
-                        )
-                    else:
-                        mem_text = (
-                            f"Met {player_name} and"
-                            f" began adventuring"
-                            f" together."
-                        )
-                    mc = db.cursor()
-                    mc.execute(
-                        "INSERT INTO llm_bot_memories"
-                        " (bot_guid, player_guid,"
-                        "  group_id, memory_type,"
-                        "  memory, mood, emote,"
-                        "  active, session_start)"
-                        " SELECT"
-                        "  %s,%s,%s,"
-                        "  'first_meeting',"
-                        "  %s,'warm',NULL,1,%s"
-                        " WHERE NOT EXISTS ("
-                        "  SELECT 1 FROM"
-                        "  llm_bot_memories"
-                        "  WHERE bot_guid=%s"
-                        "    AND player_guid=%s"
-                        "    AND memory_type="
-                        "    'first_meeting')",
-                        (
-                            bot_guid, player_guid,
-                            group_id,
-                            mem_text, time.time(),
-                            bot_guid, player_guid,
-                        ),
-                    )
-                    db.commit()
-                    mc.close()
                     player_name_known = True
 
         # 1c. Normalize this bot's trait row to the
@@ -845,7 +821,9 @@ def process_group_event(db, client, config, event):
                 '.DungeonGenerationChance', 60
             ))
             if (dn and random.random() * 100
-                    < dng_chance):
+                    < dng_chance
+                    and claim_dungeon_memory(
+                        group_id, bot_guid, pm)):
                 try:
                     queue_memory(
                         config, group_id,
@@ -908,6 +886,7 @@ def process_group_event(db, client, config, event):
             player_context=player_context_text(
                 db, extra_data.get('player_guid'), player_name, mode,
             ),
+            class_style=class_style(db, bot_guid, bot['class']),
         )
         prompt = with_party_genders(
             prompt, db, group_id, bot['name'],
@@ -979,6 +958,9 @@ def process_group_event(db, client, config, event):
                 bot, traits, mode, event_id,
                 player_name=player_name,
                 stored_tone=stored_tone,
+                player_guid=extra_data.get('player_guid'),
+                bot_guids=(bot_guid,),
+                speaker_role=bot_role,
             )
         except Exception as e:
             logger.error(
@@ -1228,10 +1210,21 @@ def process_group_join_batch_event(
                     time.time(), member_data,
                 )
                 if batch_player_guid:
+                    mem_zone, mem_map = get_player_zone(
+                        db, player_name
+                    )
+                    # A rejoin or a battleground arrival
+                    # shows no memories; it only checks
+                    # whether any exist.
                     bot_memories = get_bot_memories(
                         db, bot_guid,
                         batch_player_guid,
                         count=memory_recall_count(config),
+                        zone_id=mem_zone, map_id=mem_map,
+                        present=get_group_members(
+                            db, group_id),
+                        shown=not (is_rejoin or in_bg_arrival),
+                        config=config,
                     )
                     bot_player_known = bool(
                         bot_memories
@@ -1251,63 +1244,11 @@ def process_group_join_batch_event(
                     # memory so the bot remembers
                     if (not bot_player_known
                             and not in_bg_arrival):
-                        pz_mem, _ = get_player_zone(
-                            db, player_name
+                        insert_first_meeting(
+                            db, bot_guid,
+                            batch_player_guid, group_id,
+                            player_name, mem_zone, mem_map,
                         )
-                        zone_name = (
-                            get_zone_name(pz_mem)
-                            if pz_mem else None
-                        )
-                        if zone_name:
-                            mem_text = (
-                                f"Met {player_name}"
-                                f" and began"
-                                f" adventuring"
-                                f" together in"
-                                f" {zone_name}."
-                            )
-                        else:
-                            mem_text = (
-                                f"Met {player_name}"
-                                f" and began"
-                                f" adventuring"
-                                f" together."
-                            )
-                        mc = db.cursor()
-                        mc.execute(
-                            "INSERT INTO"
-                            " llm_bot_memories"
-                            " (bot_guid,"
-                            "  player_guid,"
-                            "  group_id,"
-                            "  memory_type,"
-                            "  memory, mood,"
-                            "  emote, active,"
-                            "  session_start)"
-                            " SELECT"
-                            "  %s,%s,%s,"
-                            "  'first_meeting',"
-                            "  %s,'warm',"
-                            "  NULL,1,%s"
-                            " WHERE NOT EXISTS ("
-                            "  SELECT 1 FROM"
-                            "  llm_bot_memories"
-                            "  WHERE bot_guid=%s"
-                            "    AND player_guid=%s"
-                            "    AND memory_type="
-                            "    'first_meeting')",
-                            (
-                                bot_guid,
-                                batch_player_guid,
-                                group_id,
-                                mem_text,
-                                time.time(),
-                                bot_guid,
-                                batch_player_guid,
-                            ),
-                        )
-                        db.commit()
-                        mc.close()
                         bot_player_known = True
 
             # On rejoin, prepare the hidden farewell,
@@ -1407,6 +1348,9 @@ def process_group_join_batch_event(
                         db, extra_data.get('player_guid'),
                         player_name, mode,
                     ),
+                    class_style=class_style(
+                        db, bot['guid'], bot['class'],
+                    ),
                 )
                 prompt = with_party_genders(
                     prompt, db, group_id, bot['name'],
@@ -1475,6 +1419,7 @@ def process_group_join_batch_event(
                 'bot_class': bot_class,
                 'bot_race': bot_race,
                 'stored_tone': stored_tone,
+                'role': bot_role,
             }
 
             # 5. Pre-generate farewell (C++ never
@@ -1530,6 +1475,9 @@ def process_group_join_batch_event(
                     for b in greeted_bots:
                         if (random.random() * 100
                                 >= dng_chance):
+                            continue
+                        if not claim_dungeon_memory(
+                                group_id, b['guid'], pm):
                             continue
                         try:
                             queue_memory(
@@ -1600,6 +1548,15 @@ def process_group_join_batch_event(
                         stored_tone=last_bot.get(
                             'stored_tone'
                         ),
+                        player_guid=extra_data.get(
+                            'player_guid'
+                        ),
+                        bot_guids=[
+                            b.get('bot_guid')
+                            for b in bots_raw
+                            if isinstance(b, dict)
+                        ],
+                        speaker_role=last_bot.get('role'),
                     )
                 except Exception as e:
                     logger.error(
@@ -1758,6 +1715,29 @@ def _batch_welcome(
     )
 
 
+def _fallback_responder_pool(all_bots, history):
+    """Bots eligible when no bot was addressed.
+
+    Leaves out the bot that spoke last in party chat, so a message to
+    the group does not hand the first line straight back to it. Keeps
+    every bot when only one is available or no bot has spoken yet.
+    """
+    if len(all_bots) < 2:
+        return all_bots
+    last_bot = next(
+        (
+            row.get('speaker_name')
+            for row in reversed(history or [])
+            if row.get('is_bot')
+        ),
+        None,
+    )
+    if not last_bot:
+        return all_bots
+    pool = [b for b in all_bots if b['bot_name'] != last_bot]
+    return pool or all_bots
+
+
 def process_group_player_msg_event(
     db, client, config, event
 ):
@@ -1867,7 +1847,9 @@ def process_group_player_msg_event(
                 bot_row = b
                 break
     if not bot_row:
-        bot_row = random.choice(all_bots)
+        bot_row = random.choice(
+            _fallback_responder_pool(all_bots, history)
+        )
 
     bot_guid = bot_row['bot_guid']
     bot_name = bot_row['bot_name']
@@ -2076,7 +2058,8 @@ def process_group_player_msg_event(
             )
 
         # Fetch memories for player message
-        # response — RNG-gated like idle recall
+        # response — RNG-gated like idle recall, and
+        # only memories of this place or topic
         msg_memories = None
         memory_enabled = int(config.get(
             'LLMChatter.Memory.Enable', 1
@@ -2103,6 +2086,9 @@ def process_group_player_msg_event(
                     player_guid,
                     count=memory_recall_count(config),
                     exclude_first_meeting=True,
+                    zone_id=zone_id, map_id=map_id,
+                    present=all_names,
+                    config=config,
                 )
                 if not msg_memories:
                     msg_memories = None
@@ -2304,6 +2290,8 @@ def process_group_player_msg_event(
                     config, group_id,
                     player_message, all_bots,
                     player_name=player_name,
+                    responders=[bot_guid],
+                    brief_casual=brief_casual,
                 )
         except Exception:
             logger.error(
@@ -2323,15 +2311,29 @@ def process_group_player_msg_event(
         return False
 
 
+# Out-of-character lines by chat convention, not words:
+# ((...)), [ooc] ..., or bare punctuation.
+_OOC_MESSAGE = re.compile(
+    r'^\s*(\(\(.*\)\)|\[ooc\].*'
+    r'|[\W_]+)\s*$',
+    re.IGNORECASE | re.DOTALL,
+)
+
+
 def _maybe_queue_player_msg_memory(
     config, group_id, player_message, all_bots,
-    player_name="",
+    player_name="", responders=None, brief_casual=False,
 ):
-    """Queue player_message memory generation for
-    random bots in the group.
+    """Queue a player_message memory for the bot(s) that
+    answered the player.
+
+    Only a bot the player was talking with remembers what
+    was said, as a topic, never a guessed intent.
 
     Eligibility filters:
-    - Not a playerbot command
+    - A bot answered (responders)
+    - Not a brief casual line (greetings, thanks...)
+    - Not a playerbot command or an OOC-marked line
     - Not over max length
     - Session msg_count < max per session
     - Not whitespace-only or URL-only
@@ -2344,16 +2346,17 @@ def _maybe_queue_player_msg_memory(
     ))
 
     msg = player_message.strip()
-    if not msg:
+    if not msg or brief_casual:
         return
     if len(msg) > max_len:
         return
     if _is_playerbot_command(msg):
         return
+    if _OOC_MESSAGE.match(msg):
+        return
     # Skip URL-only messages
-    import re as _re
-    if _re.match(
-        r'^https?://\S+$', msg, _re.IGNORECASE
+    if re.match(
+        r'^https?://\S+$', msg, re.IGNORECASE
     ):
         return
 
@@ -2367,25 +2370,19 @@ def _maybe_queue_player_msg_memory(
         if session["msg_count"] >= max_per_session:
             return
         player_guid = session["player_guid"]
-        bots_in_session = list(session["bots"])
-        # Guard before incrementing: rehydrated
-        # sessions have player_guid=0 and cannot
-        # generate memories — don't burn quota
-        if not bots_in_session or not player_guid:
+        picked = [
+            int(g) for g in (responders or [])
+            if int(g) in session["bots"]
+        ]
+        # Guard before incrementing: a session without
+        # a known player cannot store memories, so it
+        # must not burn quota
+        if not picked or not player_guid:
             return
         # Increment atomically inside the lock so
         # concurrent player messages can't both
         # slip past the max_per_session check
         session["msg_count"] += 1
-
-    # Select 1-min(4, bot_count) random bots
-    num_to_pick = min(
-        random.randint(1, 4),
-        len(bots_in_session),
-    )
-    picked = random.sample(
-        bots_in_session, num_to_pick
-    )
 
     # Find bot data for context
     bot_map = {}
@@ -2401,8 +2398,9 @@ def _maybe_queue_player_msg_memory(
                 config, group_id, bg, player_guid,
                 memory_type='player_message',
                 event_context=(
-                    f"{player_name or 'Player'}"
-                    f" said: {msg[:100]}"
+                    f"{player_name or 'The player'}"
+                    f" told me: {msg[:100]} (record the "
+                    f"topic only, never a guessed intent)"
                 ),
                 bot_name=bd.get('bot_name', ''),
                 bot_class=bd.get('class', ''),
@@ -2415,28 +2413,6 @@ def _maybe_queue_player_msg_memory(
                 "player_message memory failed",
                 exc_info=True,
             )
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 # ============================================================
@@ -2733,78 +2709,124 @@ def _welcome_from_existing_bot(
     )
 
 
-def _get_group_role_summary(db, group_id):
-    """Query all bots in the group, look up their
-    classes from the characters table, and return a
-    role summary string like:
-    "1 tank (Warrior), 1 healer (Priest),
-     2 DPS (Mage, Rogue)"
+# Stored playerbot role (llm_group_bot_traits.role) -> prompt label.
+_ASSIGNED_ROLE_LABELS = {
+    'tank': 'tank',
+    'healer': 'healer',
+    'melee_dps': 'DPS',
+    'ranged_dps': 'DPS',
+    'dps': 'DPS',
+}
 
-    Returns (summary_str, role_counts_dict) or
-    (None, None) if no data.
+# Talent-inferred role -> spec wording. A spec is not an assigned
+# role, so the prompt names it as a spec.
+_SPEC_ROLE_LABELS = {
+    'tank': 'tanking spec',
+    'healer': 'healing spec',
+    'dps': 'damage spec',
+}
+
+
+def _guid_set(values):
+    """Positive integer guids from payload values; malformed or
+    empty entries are dropped."""
+    guids = set()
+    for value in values or ():
+        try:
+            guid = int(value or 0)
+        except (TypeError, ValueError):
+            continue
+        if guid > 0:
+            guids.add(guid)
+    return guids
+
+
+def _get_group_role_summary(
+    db, group_id, player_guid=0, bot_guids=(),
+):
+    """Role summary of the current group for the composition
+    comment (issue #97).
+
+    Bots use their stored playerbot role; every other member (each
+    human, or a bot with no traits row yet) uses the role its talent
+    spec points to. Returns (summary_str, info) or (None, None) when
+    the roster cannot be read. info:
+    - has_tank / has_healer: a confirmed member fills the role
+    - roles_known: the roster is complete and every role is known;
+      only then may a prompt say a role is missing
+    - total: bots with a traits row (the 2+ bot gate)
+
+    player_guid / bot_guids: the event's player and joining bots.
+    The roster is complete only when the player guid is given and
+    every one of them is a current group_member, no traits row is
+    unconfirmed, and at least one member is untracked (a human).
     """
-    cursor = db.cursor(dictionary=True)
-    cursor.execute("""
-        SELECT t.bot_guid, t.bot_name,
-               c.class AS class_id
-        FROM llm_group_bot_traits t
-        JOIN characters c ON c.guid = t.bot_guid
-        WHERE t.group_id = %s
-    """, (group_id,))
-    rows = cursor.fetchall()
-    if not rows:
+    roster = get_group_roster(db, group_id)
+    if not roster:
+        return None, None
+    members = roster['members']
+    unconfirmed = roster['unconfirmed']
+    tracked = sum(1 for m in members if m['tracked'])
+    total = tracked + len(unconfirmed)
+    if not members:
         return None, None
 
-    # Map to roles
-    role_labels = {
-        'tank': 'tank',
-        'healer': 'healer',
-        'melee_dps': 'DPS',
-        'ranged_dps': 'DPS',
-        'hybrid_tank': 'hybrid',
-        'hybrid_healer': 'hybrid',
-    }
-    role_members = {}
-    for row in rows:
-        cls = get_class_name(row['class_id'])
-        role_key = CLASS_ROLE_MAP.get(cls, 'DPS')
-        label = role_labels.get(role_key, 'DPS')
-        if label not in role_members:
-            role_members[label] = []
-        role_members[label].append(cls)
+    member_guids = {m['guid'] for m in members}
+    player = _guid_set([player_guid])
+    expected = player | _guid_set(bot_guids)
+    complete = (
+        not unconfirmed
+        and bool(player)
+        and expected <= member_guids
+        and tracked < len(members)
+    )
 
-    # Build readable summary
     parts = []
-    for label in ['tank', 'healer', 'DPS', 'hybrid']:
-        members = role_members.get(label, [])
-        if members:
-            n = len(members)
-            classes = ', '.join(members)
-            parts.append(
-                f"{n} {label} ({classes})"
+    has_tank = has_healer = False
+    all_known = True
+    for m in members:
+        cls = get_class_name(m['class_id'])
+        if m['tracked']:
+            role = (
+                m['role']
+                if m['role'] in _ASSIGNED_ROLE_LABELS
+                else None
             )
+            label = _ASSIGNED_ROLE_LABELS.get(role, 'role unknown')
+            desc = cls
+        else:
+            role = talent_spec_role(db, m['guid'], cls)
+            label = _SPEC_ROLE_LABELS.get(role, 'spec unknown')
+            desc = class_style(db, m['guid'], cls)
+        if role is None:
+            all_known = False
+        has_tank = has_tank or role == 'tank'
+        has_healer = has_healer or role == 'healer'
+        parts.append(f"{m['name']} ({desc}, {label})")
 
-    has_tank = bool(role_members.get('tank'))
-    has_healer = bool(role_members.get('healer'))
-
-    summary = ', '.join(parts)
-    return summary, {
+    return ', '.join(parts), {
         'has_tank': has_tank,
         'has_healer': has_healer,
-        'total': len(rows),
+        'roles_known': complete and all_known,
+        'total': total,
     }
 
 
 def _build_composition_comment_prompt(
     bot, traits, mode, role_summary,
     role_info, player_name="",
-    player_class="",
     allow_action=True,
     speaker_talent_context=None,
     stored_tone=None,
+    speaker_role=None,
 ):
     """Build a short prompt for a bot to comment
     on the group's composition after joining.
+
+    role_summary lists every confirmed member with
+    a role (bots) or spec (others). A missing tank
+    or healer is stated only when role_info says
+    every role is known.
     """
     is_rp = (mode == 'roleplay')
     trait_str = ', '.join(traits)
@@ -2813,7 +2835,8 @@ def _build_composition_comment_prompt(
     if is_rp:
         ctx = build_race_class_context(
             bot.get('race', ''),
-            bot.get('class', '')
+            bot.get('class', ''),
+            actual_role=speaker_role or None,
         )
         if ctx:
             rp_context = f"\n{ctx}"
@@ -2835,21 +2858,23 @@ def _build_composition_comment_prompt(
     )
     if player_name:
         prompt += f" with {player_name}"
-    player_desc = (
-        f" (plus {player_name} the {player_class})"
-        if player_name and player_class
-        else " (plus the player)"
-    )
     prompt += (
-        f".\nGroup composition: {role_summary}"
-        f"{player_desc}.\n"
+        f".\nGroup composition: {role_summary}.\n"
     )
 
-    # Add pointed observations
-    if not role_info.get('has_tank'):
-        prompt += "There is no dedicated tank.\n"
-    if not role_info.get('has_healer'):
-        prompt += "There is no dedicated healer.\n"
+    # Pointed observations only from a complete,
+    # fully known roster (issue #97).
+    if role_info.get('roles_known'):
+        if not role_info.get('has_tank'):
+            prompt += "There is no dedicated tank.\n"
+        if not role_info.get('has_healer'):
+            prompt += "There is no dedicated healer.\n"
+    else:
+        prompt += (
+            "Not every member's role is known, so do "
+            "not claim the group has or lacks a tank "
+            "or healer.\n"
+        )
 
     if is_rp:
         style = (
@@ -2885,11 +2910,18 @@ def _maybe_comment_on_composition(
     player_name="",
     delay_seconds=8,
     stored_tone=None,
+    player_guid=0,
+    bot_guids=(),
+    speaker_role=None,
 ):
     """Optionally generate a composition comment
     after the bot joins a group. Chance controlled
     by CompositionCommentChance config (default 10%).
     Only fires if group has 2+ bots.
+
+    player_guid / bot_guids: the event's player and
+    joining bots, checked against the current roster.
+    speaker_role: the speaker's stored playerbot role.
     """
     chance = int(config.get(
         'LLMChatter.GroupChatter'
@@ -2899,29 +2931,10 @@ def _maybe_comment_on_composition(
         return
 
     role_summary, role_info = (
-        _get_group_role_summary(db, group_id)
+        _get_group_role_summary(
+            db, group_id, player_guid, bot_guids
+        )
     )
-
-    # Look up the player's class for composition
-    player_class = ""
-    if player_name:
-        try:
-            cur = db.cursor(dictionary=True)
-            cur.execute(
-                "SELECT class FROM characters "
-                "WHERE name = %s LIMIT 1",
-                (player_name,)
-            )
-            row = cur.fetchone()
-            if row:
-                player_class = get_class_name(
-                    row['class']
-                )
-        except Exception:
-            logger.error(
-                "Player class lookup failed",
-                exc_info=True,
-            )
     if not role_summary or not role_info:
         return
     if role_info.get('total', 0) < 2:
@@ -2934,9 +2947,9 @@ def _maybe_comment_on_composition(
     prompt = _build_composition_comment_prompt(
         bot, traits, mode, role_summary,
         role_info, player_name,
-        player_class=player_class,
         speaker_talent_context=speaker_talent,
         stored_tone=stored_tone,
+        speaker_role=speaker_role,
     )
 
     max_tokens = int(config.get(
@@ -3210,20 +3223,12 @@ def build_idle_chatter_prompt(
                 f"Your memories from past "
                 f"adventures with {p_label}:\n"
                 f"{mem_lines}\n"
-                f"Reference one of these memories "
-                f"clearly — mention the place, "
-                f"creature, or moment by name so "
-                f"{p_label} would recognise the "
-                f"callback. Keep it natural "
-                f"(not a full retelling).\n"
+                f"A moment to look back: bring one "
+                f"of these up in your own words, "
+                f"briefly, not as a retelling.\n"
+                f"{memory_block_notes(mode)}"
                 f"</past_memories>\n\n"
             )
-            if not is_rp:
-                prompt += (
-                    "Treat these as remembered gameplay events. Paraphrase "
-                    "them as a player and never copy in-character journal "
-                    "wording.\n\n"
-                )
             if solo_bot and player_name:
                 prompt += (
                     f"IMPORTANT: You are the ONLY "
@@ -3689,13 +3694,9 @@ def build_idle_conversation_prompt(
                         f"{b['name']}'s memories "
                         f"with {p_label}:\n"
                         f"{mem_lines}\n"
-                        f"Have {b['name']} "
-                        f"reference one of these "
-                        f"memories clearly — "
-                        f"mention the place, "
-                        f"creature, or moment by "
-                        f"name so {p_label} "
-                        f"recognises the callback."
+                        f"{b['name']} brings one of "
+                        f"these up in their own words, "
+                        f"briefly, not as a retelling."
                         f"\n</past_memories>"
                     )
                 else:
@@ -3706,17 +3707,11 @@ def build_idle_conversation_prompt(
                     )
 
             parts.append(
-                "The memories should be the main "
-                "point of the conversation, not "
-                "side notes. Bots with memories "
-                "share them; bots without react "
-                "naturally."
+                "This is a moment to look back together: "
+                "bots with memories share one; bots "
+                "without react naturally."
             )
-            if not is_rp:
-                parts.append(
-                    "Treat every memory as a gameplay event. Paraphrase it "
-                    "as a player and do not copy in-character wording."
-                )
+            parts.append(memory_block_notes(mode).strip())
 
             if chat_history:
                 parts.append(
@@ -4112,6 +4107,8 @@ def check_idle_group_chatter(
     # Forget conversation threads of parties that ended
     # through any path (last bot removed, disband, logout).
     reconcile_active_groups(g['group_id'] for g in groups)
+    reconcile_presence_groups(
+        [g['group_id'] for g in groups])
 
     if not groups:
         return False
@@ -4574,6 +4571,11 @@ def _idle_single_statement(
                             config, idle=True
                         ),
                         exclude_first_meeting=True,
+                        zone_id=zone_id, map_id=map_id,
+                        present=[
+                            b['bot_name'] for b in all_bots
+                        ],
+                        config=config,
                     )
                     if not idle_memories:
                         idle_memories = None
@@ -4931,6 +4933,11 @@ def _idle_conversation(
                             exclude_first_meeting=(
                                 True
                             ),
+                            zone_id=zone_id,
+                            map_id=map_id,
+                            present=get_group_members(
+                                db, group_id),
+                            config=config,
                         )
                         if mems:
                             memories_map[
@@ -5496,6 +5503,9 @@ def check_bot_questions(db, client, config):
                         p_guid,
                         count=memory_recall_count(config),
                         exclude_first_meeting=True,
+                        zone_id=zone_id, map_id=map_id,
+                        present=members,
+                        config=config,
                     )
                 )
                 if not question_memories:

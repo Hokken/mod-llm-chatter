@@ -152,6 +152,13 @@ it.
   C++ code lives here
 - Runtime code changes belong in the module repo
 - This architecture doc lives in `docs/` inside the module repo
+- **Files shared with mod-llm-guide**: `tools/llm_compat.py` and
+  `tools/llm_providers.py` are mirrored verbatim in mod-llm-guide, so
+  each module still installs on its own. Change both copies in the same
+  release;
+  `tools/tests/test_shared_mirror.py` (identical in both modules) fails
+  when the copies differ and is skipped when the sibling module is not
+  checked out alongside
 
 ## Docker Bind Mounts
 
@@ -556,6 +563,75 @@ and scan state is synchronized across the world update and player `/say`
 hooks, but persistent event queries run outside that mutex. The parsed
 denylist is published as an immutable configuration snapshot on load or
 reload.
+
+### World reactivity data flow
+
+Letters and rumors make the world answer what a real player did:
+
+1. C++ `LLMChatterReactivity.cpp` writes achievements, quest turn-ins,
+   level changes and logins to `llm_reactivity_inbox`, with the live
+   facts saved rows may not hold yet: free profession points, profession
+   skills, level and team. Triggers do not use `llm_chatter_events`,
+   because startup expires every pending event there and a letter earned
+   just before a restart must survive it. Playerbots are never recorded.
+2. The bridge runs `process_reactivity()` on the worker pool every
+   `Letters.PollSeconds`, whether or not anyone is online. It drains the
+   inbox and looks each deed up by game ID, so a deed with no content
+   costs a dictionary miss. A deed is deleted only once handled; a
+   failure raises its `attempts`, and a row at the limit (5) is kept for
+   inspection but no longer picked up. Each deed also refreshes the
+   stored team, so a faction change carries over.
+3. A matching letter becomes a `scheduled` row with a random
+   `not_before`. The `(player_guid, kind, letter_key)` unique key makes a
+   letter once-only however many achievements lead to it. A failed
+   chance roll is stored as `skipped`, so a heroic clear does not reroll
+   a normal clear's chance.
+4. When a row comes due the pass writes it (structured `letter`
+   response: subject and body), strips `|` because the core blanks text
+   holding `| |`, and marks it `ready`. `Letters.MaxChars` and
+   `MaxSubjectChars` only steer the prompt: the body is delivered whole,
+   and a subject is cut only past its 128-character column, at a word.
+   Failed writes retry and then become `failed`. Senders and trainers
+   may carry a curated race, gender and faction, which the prompt shows
+   when present.
+5. C++ polls `ready` rows every `Letters.DeliveryPollSeconds`, marks one
+   `sending` with a direct write, then commits the items, the mail and
+   `sent` in one transaction. The direct write stops the next poll seeing
+   the row while the asynchronous commit is queued. A row left `sending`
+   by a crash is retired as `failed` and never resent. A letter with no
+   valid item is `failed`: every letter carries a gift.
+6. Mail needs a real sender: `MAIL_CREATURE` with a creature entry, or
+   `MAIL_NORMAL` with a bot's guid. Table senders with no name of their
+   own (a watchman of Nethergarde Keep) map to a real NPC of that place,
+   and the prompt carries the role.
+7. A matching rumor is recorded as fresh, with its zones (zone 0 means
+   anywhere) in `llm_reactivity_fresh_rumor_zones`.
+   The worldserver keeps those rows in memory, reloaded by one async
+   query every `Rumors.RefreshSeconds` (`UpdateFreshRumorZones()`,
+   gated by `Rumors.Enable`), so `HasFreshRumorHere()` is a lookup and the world
+   thread never waits on the database. Outside instances,
+   `MaybeQueueProximityScene` skips its ambient roll when a fresh rumor
+   applies here and narrows the speakers to friendly and neutral NPCs.
+   A scene that exists only for the rumor carries `rumor_forced`, and the
+   bridge skips it when it cannot tell the rumor there. Entity cooldowns
+   still apply.
+8. Python `pick_rumor()` runs in the ordinary `proximity_say` and
+   `proximity_conversation` handlers, and only when every speaker is such
+   an NPC. A fresh rumor always wins. Otherwise `Rumors.Chance` applies
+   and the character's own achievement and quest records supply the
+   candidates, so deeds from before the feature count at normal priority.
+   Instances, fight scenes and screenshot scenes keep their own subject.
+   An addressed rumor in an NPC-only conversation lets the speakers turn
+   to the player for that scene.
+9. A rumor stops being fresh after `Rumors.FreshVoicings` lines reach the
+   player. `settle_voicings()` counts only message rows actually sent
+   (`delivered = 1`, `delivered_at` set, no `drop_reason`), so a dropped
+   or claimed-but-unsent line does not use up a rumor.
+
+Every gift is an existing stock item: the 3.3.5 client takes bag icons
+from its own `Item.dbc`, so an item it does not know shows a question
+mark once it leaves the mailbox. Letter prompts name every gift through
+`localize_item_name()`, so the text matches the attachment.
 
 ### Guild chatter data flow
 
@@ -1013,35 +1089,40 @@ It carries the legacy prompt parts and optional response metadata:
    auto-detects `PromptParts` via `_split_prompt()`.
 3. Provider dispatch:
    - **Anthropic**: native `system=` parameter + user message, built by
-     the shared `build_anthropic_request()` that the bridge, the startup
-     health probe and the host screenshot agent all use. Sampling
-     temperature and the optional `LLMChatter.Anthropic.Thinking` mode
-     are sent through `extra_body` for Anthropic SDK v1 compatibility;
-     `_effective_max_tokens()` applies
+     `build_anthropic_request()` in `chatter_llm.py`, which the bridge,
+     the startup health probe and the host screenshot agent all use. Its
+     budget and optional fields come from the shared
+     `llm_providers.anthropic_request_options()`: sampling temperature
+     and the optional `LLMChatter.Anthropic.Thinking` mode are sent
+     through `extra_body` for Anthropic SDK v1 compatibility, and
+     `effective_max_tokens()` applies
      `LLMChatter.Anthropic.MaxTokensMultiplier`.
      `llm_compat.create_anthropic_message()` drops an explicitly
      rejected `temperature` or `thinking` field, retries, and caches
      the correction for that model until the process restarts.
-     `extract_anthropic_text()` joins text blocks only, because models
-     that think by default can return `thinking` blocks first
+     `llm_providers.extract_anthropic_text()` joins text blocks only,
+     because models that think by default can return `thinking` blocks
+     first
    - **OpenAI / Google / OpenRouter / Ollama / openai_compatible**:
      system role message +
-     user role message; `llm_compat.py` selects the token field and
+     user role message, built by
+     `llm_providers.build_compatible_chat_request()`; `llm_compat.py`
+     selects the token field and
      optional parameters from a conservative model capability profile
      resolved through one ordered model-rule table; parameter selection
      and reasoning-token budgets consume the same resolved capabilities
    - **Modern OpenAI reasoning models**: use
      `max_completion_tokens`, coordinate temperature with reasoning
      effort, and apply `LLMChatter.OpenAI.ReasoningEffort` only when
-     compatible; `_effective_max_tokens()` applies the OpenAI multiplier
+     compatible; `effective_max_tokens()` applies the OpenAI multiplier
      whenever hidden reasoning may consume the output budget
    - **New or unrecognized models**: start with safe parameters; an
      explicit provider rejection can remove `temperature` or
      `reasoning_effort`, or switch the token-limit field, retry the
      rejected call, and cache that correction for the process lifetime
-   - **OpenRouter reasoning**: `_apply_openrouter_options()` adds the
+   - **OpenRouter reasoning**: `llm_providers.py` adds the
      opt-in `reasoning` object to normal and quick-analysis requests;
-     `_effective_max_tokens()` applies its multiplier only while an
+     `effective_max_tokens()` applies its multiplier only while an
      effort other than `none` is enabled
    - **openai_compatible**: a generic server; the client gets only the
      base URL and key from `openai_compatible_client_kwargs()`, requests
@@ -1358,11 +1439,13 @@ Line counts are approximate non-blank lines.
 | `src/LLMChatterShared.cpp` | ~2900 | Shared helpers: SQL/JSON escaping, canonical lookups, queue insertion, cooldowns, priorities/delays, delivery helpers, spawn-GUID creature lookup, NPC role descriptions, and the shared named-boss cache/classifier |
 | `src/LLMChatterReplyHold.cpp` | ~160 | `HoldBotForReply()`: keeps a standing ungrouped bot that owes a player a reply in place for `ProximityChatter.ReplyHoldMs` (moving bots are left alone); raises the AI delay without shortening it and, when released on combat or on the delivery or terminal drop of its own reply (matched by the `reply_hold_id` in the event's extra data), takes back only what it added |
 | `src/LLMChatterReplyHold.h` | 50 | `AddLLMChatterReplyHoldScripts()` and the reply-hold entry points used by delivery and proximity |
+| `src/LLMChatterOnlineState.cpp/.h` | ~60 | `OnPlayerCanMarkAccountOffline`: on logout only the character that left is marked offline in `characters.online`, instead of every character of its account. Playerbots share accounts (an alt bot uses its owner's, random bots share theirs), and the bridge reads that column (`any_real_players_online()`, bot and zone queries) |
 | `src/LLMChatterShared.h` | ~175 | Shared declarations still used across domains; `class Unit` forward-declared for `SendUnitTextEmote()`; currently also declares world/player registration |
 | `src/LLMChatterDelivery.cpp` | ~1600 | Outbound DB polling and channel dispatch, including instance-aware local revalidation for `say`/`msay`, screenshot snapshot/scan-radius checks, the BG final-send guard, and safe boss `myell` delivery |
 | `src/LLMChatterDelivery.h` | 4 | Narrow delivery extraction declaration used by `LLMChatterWorld.cpp` |
-| `src/LLMChatterAmbient.cpp` | ~1030 | Ambient world/event ownership: day/night transitions, holiday start/stop routing, weather state tracking, weather reactions, zone-level ambient chatter selection, ambient request queue writes |
+| `src/LLMChatterAmbient.cpp` | ~1030 | Ambient world/event ownership: day/night transitions, holiday start/stop routing, weather state tracking (per zone, and per real player from the `SMSG_WEATHER` packets their client is sent, `LLMChatterWeatherPacketScript`), weather reactions, zone-level ambient chatter selection, ambient request queue writes |
 | `src/LLMChatterAmbient.h` | 24 | Narrow ambient declarations consumed by `LLMChatterWorld.cpp` |
+| `src/LLMChatterReactivity.cpp/.h` | ~300 | World reactivity, live side: records real players' achievements, turn-ins, level-ups and logins in `llm_reactivity_inbox`, sends `llm_reactivity_letters` rows through the mail system (online or offline, one transaction per letter), and answers the fresh-rumor lookup for proximity scans |
 | `src/LLMChatterThemedAudience.cpp/.h` | ~50 | Listener JSON for themed topics and rumors: guid, name, level, team, race and class, sent as `audience_context` on ambient General requests and as `audience` on guild idle events |
 | `src/LLMChatterAudience.cpp/.h` | ~90 | Online real players (never playerbots) in a zone or guild: `CollectRealPlayers*()` and `PickRealPlayerInZone()` / `PickRealGuildMember()` |
 | `src/LLMChatterLoot.cpp/.h` | ~380 | Real ungrouped-playerbot loot capture, per-source reservoir sampling, bounded aggregation, audience/cooldown revalidation, and event queueing |
@@ -1377,8 +1460,14 @@ Line counts are approximate non-blank lines.
 | `src/LLMChatterGroup.cpp` | ~1360 | Shared group state definitions, shared helpers (`GroupHasRealPlayer`, `GetRandomBotInGroup`, `CountBotsInGroup`, pre-cache helpers), disabled-by-default MultiBot-Chatless `MBOT` fallback handler, `CleanupGroupSession()` coordinator, thin `LLMChatterGroupPlayerScript` shell wrappers, group sub-registration, registration |
 | `src/LLMChatterGroupCombat.cpp` | ~2640 | Remaining group PlayerScript implementation bodies (kill/death/loot/combat/chat/level/quest/achievement/spell/resurrect/corpse-run/dungeon-entry/emote dispatch), text-emote target classification and group gating, zone transition handling, combat state callouts, `MBOT` debug-log suppression, file-local `QueueStateCallout()` |
 | `src/LLMChatterGroupLootRoll.cpp` | ~400 | Need/Greed roll comments: `CheckGroupLootRolls()` polls open group loot rolls (`Group::GetRolls()`) from the world update, applies the Need/Greed and equipment/other switches, the Need and Greed chances and per-group cooldowns and the per-item cap, checks whether the bot can use the item (`LootRollUse()`), queues `bot_group_loot_roll`, cancels pending events of rolls that closed, and answers `LootRollCommentDropReason()` for delivery (roll closed, or the bot left the group or its vote) |
+| `src/LLMChatterGroupDiscovery.cpp` | ~190 | Subzone discoveries for bot memories: `CheckGroupDiscoveries()` (world update, every 2 s) compares grouped real players' `PLAYER_EXPLORED_ZONES_*` flags with the last snapshot, maps new flags to announced subzones (`area_level > 0`) and queues `bot_group_discovery` with the party bots of at least `DiscoveryMinLevel` within `DiscoveryRange` yards of the player (`nearby_bot_guids`; none near, or a player below the level, no event); first sight only sets the baseline; skips battlegrounds and arenas; no scan with `Memory.Enable` or `DiscoveryEnable` off |
 | `src/LLMChatterGroupInternal.h` | ~325 | Shared group internal structs, cooldown/batch/mutex declarations, helper declarations, domain entry points, and `EmoteTargetType` |
 | `src/LLMChatterGroupJoin.cpp` | 841 | Group join batching: `QueueBotGreetingEvent()`, `EnsureGroupJoinQueued()`, `FlushGroupJoinBatches()`, `LLMChatterGroupScript` (GroupScript: `OnAddMember`, `OnRemoveMember` with farewell, `OnDisband`) |
+| `src/LLMChatterGroupAwareness.cpp` | ~320 | Group awareness for bots speaking outside party chat: process epoch, never-reused membership revisions, `member_since`, the `group` speaker object, `bot_groups` for guid-list payloads (General, transport), the `speaker_groups` guard and `SpeakerGroupDropReason()` (delivery) |
+| `src/LLMChatterGroupAwareness.h` | ~60 | Group awareness API used by `LLMChatterGroupJoin.cpp` (hooks), `LLMChatterProximity.cpp` (payloads) and `LLMChatterDelivery.cpp` (guard) |
+| `src/LLMChatterSceneClosure.h` | ~80 | Pure closed-proximity-scene set and the row-in-closed-scene decision; standard-library only, tested in `tools/tests/cpp/test_group_guard.cpp` |
+| `src/LLMChatterGroupGuard.h` | ~160 | Pure speaker group guard: `extra_data` reader, comparison, fingerprint and the event-row `group_drop_seq` check (`RowFollowsGroupDrop`); standard-library only, with a standalone test (`tools/tests/cpp/test_group_guard.cpp`) |
+| `src/LLMChatterBotSource.h` | ~75 | Pure General/Guild speaker policy: GUID-unique registry merge (`AppendUniqueBot`) and the speaker rule (`ClassifySpeaker`, `SpeakerDropReason`); standard-library only, with a standalone test (`tools/tests/cpp/test_bot_source.cpp`) |
 | `src/LLMChatterGroupEmote.cpp` | ~810 | Emote reaction system: delayed bot/creature mirror events, emote static data, grouped and ungrouped playerbot mirroring, creature mirroring, observer reactions, and cooldown eviction |
 | `src/LLMChatterGroupQuest.cpp` | 480 | Quest accept batching: `FlushQuestAcceptBatches()`, `LLMChatterCreatureScript` (AllCreatureScript: `CanCreatureQuestAccept` with debounce/immediate paths) |
 | `src/LLMChatterGroupPvP.cpp` | ~550 | Overworld PvP: opposing-faction enemy resolution (players and their pets), the identity visibility gate, PvP reactor selection, enemy JSON fields, per-group and per-enemy PvP cooldowns, PvP pull, player-kill, and pet-kill entry points |
@@ -1404,7 +1493,7 @@ Line counts are approximate non-blank lines.
 | `src/LLMChatterABActor.h` | ~185 | Banner-click actor attribution: the `thread_local` cast ring and `ResolveActor()` |
 | `src/LLMChatterABPending.h` | ~125 | Value-only bounded pending policy for AB node changes |
 | `src/LLMChatterABScore.h` | ~130 | Value-only AB threshold, score-pending and status-clock policy |
-| `src/LLMChatterCommand.cpp` | ~1470 | Player command bridge for the Chatter Companion addon. `.llmc` subcommands `roster`, `get`, `set`, `setbackstory`, `regenbackstory`, `forget`, plus the chunked upload `put` / `commit` / `cancel` (per-player staging, 200-character chunks, up to 64 per field). Percent-encoding protocol and UTF-8 character limits (64 per trait, 1,000 per backstory). Every profile edit is validated as a whole and written as one `CharacterDatabaseTransaction` (identity, session traits, cache invalidation, optional backstory, and the tone/backstory regeneration events via `AppendChatterEvent()`); the session-owned commit callback only sends the addon's reply. The addon sends traits only; `setbackstory` and `bs` chunks are a server-side path for manual use. See [`chatter-addon-reference.md`](chatter-addon-reference.md) |
+| `src/LLMChatterCommand.cpp` | ~1470 | Player command bridge for the Chatter Companion addon. `.llmc` subcommands `roster`, `get`, `set`, `setbackstory`, `regenbackstory`, `forget`, plus the chunked upload `put` / `commit` / `cancel` (per-player staging, 200-character chunks, up to 64 per field). Percent-encoding protocol and UTF-8 character limits (64 per trait, 1,000 per backstory). Every profile edit is validated as a whole and written as one `CharacterDatabaseTransaction` (identity, session traits, cache invalidation, optional backstory, and the tone/backstory regeneration events via `AppendChatterEvent()`); the session-owned commit callback only sends the addon's reply. The addon saves traits and, from 1.2.0, the backstory (`setbackstory` / `bs` chunks), as separate edits. See [`chatter-addon-reference.md`](chatter-addon-reference.md) |
 | `src/LLMChatterConfig.h/.cpp` | ~2180 | Config loading, reload-safe creature-entry sets, and config struct |
 | `src/llm_chatter_loader.cpp` | 9 | Module entry point, calls `AddLLMChatterScripts()` |
 
@@ -1430,6 +1519,9 @@ Line counts are approximate non-blank lines.
 - `AddLLMChatterProximityFightScripts()`
 - `AddLLMChatterCommandScripts()`
 - `AddLLMChatterReplyHoldScripts()`
+- `AddLLMChatterAmbientScripts()`
+- `AddLLMChatterReactivityScripts()`
+- `AddLLMChatterOnlineStateScripts()`
 - `AddLLMChatterVoiceScripts()`
 
 `AddLLMChatterGroupScripts()` in turn registers the group sub-domains:
@@ -1449,7 +1541,8 @@ uniform:
   the code that uses it: `LLMChatterBG.h`, `LLMChatterAB.h`,
   `LLMChatterLoot.h`, `LLMChatterRaid.h`, `LLMChatterGuildPvP.h`,
   `LLMChatterGuildWorld.h`, `LLMChatterProximityFight.h`,
-  `LLMChatterReplyHold.h`, `LLMChatterVoice.h`
+  `LLMChatterReplyHold.h`, `LLMChatterOnlineState.h`,
+  `LLMChatterVoice.h`
 - `AddLLMChatterCommandScripts()` has no header; `LLMChatterScript.cpp`
   forward-declares it
 
@@ -1476,6 +1569,7 @@ This asymmetry is known and acceptable in the shipped source state.
 | `tools/chatter_guild_login.py` | Real-player login greetings, responder selection, short-message prompts, and greeting pacing |
 | `tools/chatter_guild_profile.py` | Guild profile (Guild Information, MOTD, ranks, Guild Master), character guild lookups, guildmate notes and MOTD wording |
 | `tools/chatter_player_context.py` | Description of the real player (race outlook, class calling) for prompts that address them |
+| `tools/chatter_party_presence.py` | Group awareness for grouped speakers outside party chat: per-speaker presence block, delivered party lines after `member_since`, the in-memory activity ring (lock, tombstones, bounds) nearby companion tags and the `bot_groups` reader (`with_group_presence`); used by the proximity prompt builders, General player replies, transport arrivals, the Guild handlers and the zone-intrusion yell |
 | `tools/chatter_member_gender.py` | Character gender lookups (by name and guid) and the shared "Genders:" prompt line for party, battleground, General/ambient and Guild prompts; never used for NPC or creature names |
 
 ### Group domain
@@ -1486,7 +1580,7 @@ This asymmetry is known and acceptable in the shipped source state.
 | `tools/chatter_group_handlers.py` | `bot_group_*` reaction handlers, `execute_player_msg_conversation()`, thin wrappers around the shared handler pipeline for most single-reaction group events |
 | `tools/chatter_handler_pipeline.py` | Shared `run_group_handler()` pipeline: extra_data parsing, guard checks, traits lookup, context assembly, prompt dispatch, chat storage, mood update, event completion/failure handling |
 | `tools/chatter_group_prompts.py` | Group prompt builders, nearby-object prompts, pre-cache prompt builders, `build_player_msg_conversation_prompt()`. All major party chatter builders accept `map_id=0` and inject `get_dungeon_flavor(map_id)` as location context when inside a dungeon instance, replacing zone/subzone lore. Excluded: OOM, low-health, level-up. |
-| `tools/chatter_group_state.py` | Group mood/traits/history state; owns the event mood store, including the cross-channel `get_bot_mood_label_by_guid()` lookup |
+| `tools/chatter_group_state.py` | Group mood/traits/history state; owns the event mood store, including the cross-channel `get_bot_mood_label_by_guid()` lookup, and the current-roster lookup `get_group_roster()` |
 | `tools/chatter_duel.py` | Duel start/end handlers and prompt builders for `bot_group_duel_start` and `bot_group_duel_end` |
 | `tools/chatter_group_general_reaction.py` | General-to-party relay: queues and handles `bot_group_general_reaction` events when grouped bots react in party chat to bot-authored General lines |
 
@@ -1495,11 +1589,12 @@ This asymmetry is known and acceptable in the shipped source state.
 | File | Primary ownership |
 |---|---|
 | `tools/chatter_shared.py` | Shared prompt, parse, count, and delay helpers; also the zone/subzone description helpers (`get_subzone_lore()`, `get_zone_lore()`, locale-aware subzone names) backed by `tools/subzone_lore.json` and `tools/subzone_names_ru.json`. Also owns gear/pet context: `build_gear_context()` describes a bot's equipped weapons and, for Hunters and Warlocks, its active pet (a stabled pet is ignored), second person for solo prompts; `attach_speaker_gear()` / `append_speaker_gear()` give multi-speaker prompts the third-person form. Gated by `LLMChatter.GearContext.Enable` |
-| `tools/llm_compat.py` | Declarative OpenAI-compatible model capability profiles plus narrowly scoped parameter-rejection recovery and process-local learned overrides |
+| `tools/llm_compat.py` | Declarative OpenAI-compatible model capability profiles plus narrowly scoped parameter-rejection recovery and process-local learned overrides (scoped per base URL for `openai_compatible`); opt-in one-retry policy for cut-off or empty answers and `strip_reasoning_wrappers()`, used by mod-llm-guide but not by the chatter; mirrored verbatim in mod-llm-guide (see Repository Boundaries) |
 | `tools/chatter_mode.py` | Canonical normal/RP playerbot identity and channel voice rules, plus mode-invariant NPC guidance |
 | `tools/chatter_text.py` | Parsing, sanitization, anti-repetition, and chat length limiting. Never slice LLM chat output by hand; use `shorten_chat_message()` or `shorten_chat_question()` from this file. |
 | `tools/chatter_structured.py` | Global structured-output flag, immutable response contracts, stable schema generation, strict local validation and legacy-shape normalization. No SDK or delivery logic. |
-| `tools/chatter_llm.py` | Provider/model calls for Anthropic, OpenAI, Google Gemini, OpenRouter, Ollama, and generic OpenAI-compatible servers (`openai_compatible_client_kwargs()`, `openai_compatible_target_error()`); `get_llm_client()` shared client factory; `_split_prompt()`, `_build_chat_messages()`, `_ollama_user_msg()`, `_apply_google_options()`, `_apply_openrouter_options()`, `_openrouter_headers()` for system/user prompt separation and provider tuning; delegates cross-model parameter selection to `llm_compat.py`; `label=` param logs every call via `chatter_request_logger` |
+| `tools/chatter_llm.py` | Provider/model calls for Anthropic, OpenAI, Google Gemini, OpenRouter, Ollama, and generic OpenAI-compatible servers; `get_llm_client()` shared client factory; `_split_prompt()`, `_build_chat_messages()`, `_ollama_user_msg()` for system/user prompt separation; `build_anthropic_request()`; structured output, `LabelModel` and QuickAnalyze targets; builds requests through `llm_providers.py` and re-exports its helpers for existing imports; `label=` param logs every call via `chatter_request_logger` |
+| `tools/llm_providers.py` | Config-driven request building shared with mod-llm-guide: `build_compatible_chat_request()`, `anthropic_request_options()`, `effective_max_tokens()`, Google and OpenRouter options, `openai_compatible_client_kwargs()` / `openai_compatible_target_error()`, `openrouter_headers()`, `resolve_model()`, response text extraction, provider base URLs; keys read under a `prefix`, per-module fallbacks in `_MODULE_DEFAULTS`; mirrored verbatim in mod-llm-guide (see Repository Boundaries) |
 | `tools/chatter_db.py` | DB access, inserts, zone/cache queries, `any_real_players_online()`, stale-group cleanup, and global group/Guild session cleanup. Owns `get_race_name()`: `RACE_NAMES`, then the races the worldserver wrote to `llm_chatter_race_names` (`load_race_names()`) |
 | `tools/chatter_links.py` | WoW link parsing and prompt-side link enrichment for player messages |
 | `tools/chatter_prompts.py` | Ambient/event prompt builders; twist and spice gating (`configure_prompt_flavor()`) |
@@ -1514,7 +1609,7 @@ This asymmetry is known and acceptable in the shipped source state.
 | `tools/chatter_progression.py` | Rumor gating per listener (level bands, faction, achievements) and the rotating rumor target |
 | `tools/chatter_lore_data.py` / `chatter_rumor_data.py` / `chatter_trainer_rumor_data.py` | Static themed topic, race+class note, rumor and trainer rumor data |
 | `tools/chatter_general.py` | `player_general_msg` Python path |
-| `tools/chatter_memory.py` | Persistent memory system: session tracking, background memory generation via `queue_memory()`, flush/activate on farewell, orphan recovery. Key helpers: `_resolve_location()`, `_ensure_cap_and_insert()`, `_count_active_memories()`, `_evict_one_used()`. Memory prompts thread `player_name` so the LLM references the player by name (DB fallback from `player_guid` when caller doesn't supply it). Memories are one plain, factual sentence (target 160 characters); `_clamp_memory_text()` bounds them at write time (hard cap 240, cut at a sentence or word boundary), so prompts carry the stored memory whole instead of cutting it at 200 characters |
+| `tools/chatter_memory.py` | Persistent memory system: session tracking, background generation via `queue_memory()` (place, mode, persona and companions resolved at queue time by `_resolve_memory_context()`), the facts-only, mode-aware prompt `build_memory_prompt()`, cap-safe insert and `_evict_one()`, flush/activate on farewell, periodic orphan recovery, rehydration that resumes the session clock and player, scored recall `get_bot_memories()` with age labels and `memory_block_notes()`, `insert_first_meeting()`, `claim_dungeon_memory()`, `claim_discovery()` and `pick_event_bots()`. Writers of one (bot, player) journal are serialized by striped `_journal_lock()`s. Memories are one or two plain sentences (`TargetChars`, 250); `_clamp_memory_text()` bounds them at write time (`MaxChars`, 350). An optional `background` (place descriptions, a quest-giver's words) keeps them accurate |
 | `tools/chatter_cache.py` | Mode-aware pre-cache refill and startup removal of ready rows generated under a previous mode |
 | `tools/chatter_events.py` | Event context building and cleanup |
 | `tools/chatter_constants.py` | Static constants and lore data: zone names/levels/flavor, race/class speech profiles, personality traits (16 categories, 264 traits), BG lore, item/weapon/armor classification maps, item quality names/colors, raid map IDs, dungeon flavor, emote keywords. English defaults only: per-language tables live in `tools/locales/` behind the registry described under *Locale Ownership* |
@@ -1523,7 +1618,7 @@ This asymmetry is known and acceptable in the shipped source state.
 | `tools/spell_names.py` | Spell name/description loader used by DB and link helpers |
 | `tools/talent_data.py` | Loader for `talent_data.json`: talent spell to tree, rank and name, used by `get_character_talents()` |
 | `tools/generate_talent_data.py` | Regenerates `talent_data.json` from the client `Talent.dbc` and `TalentTab.dbc` |
-| `tools/chatter_class_style.py` | `class_style()`: class name with priests split into Light and Shadow by `get_character_talents()` (active spec aware) |
+| `tools/chatter_class_style.py` | `class_style()`: class name with priests split into Light and Shadow by `get_character_talents()` (active spec aware); `talent_spec_role()`: tank/healer/dps from the dominant tree, or unknown |
 
 ### Screenshot vision domain
 
@@ -1587,6 +1682,15 @@ instead of rendering it as a `/slash` command.
 | `tools/chatter_proximity_pacing.py` | Bounded, length-aware pacing for nearby conversation lines; owns the `ProximityChatter.DynamicPacing.*` settings |
 | `tools/chatter_boss_dialogue.py` | Fail-closed, history-aware message-only generation and `myell` queue insertion for boss approach and directed boss events |
 
+### World reactivity domain
+
+| File | Primary ownership |
+|---|---|
+| `tools/chatter_letters.py` | The background pass: reads the inbox, schedules letters, paces Memories, Starters and Professions, picks gifts, writes due letters and marks them ready |
+| `tools/chatter_letter_prompts.py` | Letter prompt builders. Facts in, one prompt out; no database access |
+| `tools/chatter_reactive_rumors.py` | Rumor unlocking, selection for proximity scenes, prompt lines, and counting voicings against delivered messages |
+| `tools/chatter_reactivity_data.py` | Loads `reactivity_letters.json`, `reactivity_gifts.json` and `reactivity_rumors.json` and looks rows up by game ID |
+
 ### Raid/BG domain
 
 | File | Primary ownership |
@@ -1622,6 +1726,8 @@ instead of rendering it as a `/slash` command.
 - `BuildBotStateJson()`
 - `AppendRaidContext()`
 - `GroupHasBots()`
+- `GetChatterBots()` / `IsChatterSpeakerAllowed()` — General and Guild
+  speaker sourcing (see Chatter Bot Sourcing)
 - `CanSpeakInGeneralChannel()`
 - `IsPlayerInChannel()` checks exact channel membership for General
   eligibility and delivery. Core exposes no public membership accessor;
@@ -1678,12 +1784,42 @@ system.
 
 - holiday processing
 - day/night processing
-- weather state and transitions
+- weather state and transitions, including the weather each real
+  player was last sent (`SMSG_WEATHER`)
 - ambient zone discovery and faction selection
 - ambient message-family selection
 - demand-driven live inventory snapshots when the selected family is
   trade
 - ambient chatter request queue writes
+
+### Chatter Bot Sourcing
+
+mod-playerbots keeps random bots in `RandomPlayerbotMgr` and each real
+player's alt bots in that player's own `PlayerbotMgr`. Bot sessions are
+not registered with `sWorldSessionMgr`. General and Guild speaker
+selection reads both through `GetChatterBots()` in
+`LLMChatterShared.cpp`. The alt-bot part walks the online real players'
+holders and is skipped when `LLMChatter.AltBots.Enable` is off. The
+GUID-unique merge and the speaker rule are pure code in
+`LLMChatterBotSource.h`.
+
+Callers: ambient General (`GetBotsInZone`), General player replies and
+their membership guard set (`CollectGeneralGuardBots`), transport
+arrivals, zone defender reactions, Guild player replies
+(`GetEligibleGuildBots`) and Guild idle chatter. Each caller keeps its own
+filters, including whether bots grouped with a real player may speak.
+Party and raid chatter read the `Group` and are unaffected.
+
+`IsChatterSpeakerAllowed()` is the shared speaker rule: the speaker must
+pass `IsPlayerBot()` (so never a real player or a self-bot), and a
+non-random bot needs alt bots enabled. The General loot flush uses it,
+and `LLMChatterDelivery.cpp` re-checks it for every `general` and `guild`
+row. A queued line whose speaker relogged under client control, or whose
+alt speaker was disabled by `.reload config`, is finalized as
+`speaker_not_bot` or `alt_bots_disabled`.
+
+Python trusts these C++-verified GUIDs: `get_bots_by_guid()` filters on
+`online` only, not on the account name.
 
 ### Real General loot ownership
 
@@ -1696,8 +1832,9 @@ plus one completed source per bot. It never queries the database or reads
 when a source yields multiple callbacks. Because a stacked item can already
 have been freed by the callback, `Item::IsInWorld()` is checked before any
 template or entry access. The world-thread flush restricts delivery to
-random bots and revalidates the bot, audience, General membership, and
-persisted zone cooldown before queueing `bot_loot_item`.
+random bots, plus alt bots while `LLMChatter.AltBots.Enable` is on
+(`IsChatterSpeakerAllowed()`), and revalidates the bot, audience, General
+membership, and persisted zone cooldown before queueing `bot_loot_item`.
 
 The main world script rebuilds the audience snapshot independently of the
 General-channel toggle and publishes it through a `shared_mutex`-protected
@@ -1779,6 +1916,12 @@ PvP reactions stay in `LLMChatterDuel.cpp` and `LLMChatterGroupPvP.cpp`.
   addressed `/say` target is not throttled and no per-candidate persisted
   cooldown query runs inside the hook
 - strict full-name/unique-token resolution and vocative detection
+- the `group` object on every bot participant and the reply's
+  `responder_group`, plus the `speaker_groups` guard on every event
+  (`LLMChatterGroupAwareness.cpp`), and `CloseProximityScene()` /
+  `IsProximityRowInClosedScene()` for scenes whose speaker's group
+  changed (closure state in the standalone-tested
+  `src/LLMChatterSceneClosure.h`)
 
 `LLMChatterGroupEmote.cpp` owns animation mirroring for grouped bots,
 ungrouped bots, and creatures. It also owns the mirror-map availability
@@ -1951,8 +2094,10 @@ with `LLMChatterBG.cpp`.
 
 `LLMChatterDuel.cpp` owns duel reactions. It queues
 `bot_group_duel_start` and `bot_group_duel_end` for each distinct group
-with a real player that contains a duellist. The reactor is a bot
-duellist or a group bot that can see the duel.
+with a real player that contains a duellist. `DuelWitnesses()` lists the
+group bots that can see the duel (bot duellists included); the reactor
+is one of them, and the end payload sends them all as
+`witness_bot_guids`, the only bots that may remember watching.
 
 ### Player ownership
 
@@ -2432,7 +2577,7 @@ source:
 | C++ ambient trade inventory snapshots | `src/LLMChatterTrade.cpp`, `src/LLMChatterTrade.h` |
 | C++ nearby scan logic | `src/LLMChatterNearby.cpp`, `src/LLMChatterNearby.h` |
 | C++ world transport/dispatcher logic | `src/LLMChatterWorld.cpp` |
-| C++ group batching/combat/state logic | `src/LLMChatterGroup.cpp`, `src/LLMChatterGroupCombat.cpp`, `src/LLMChatterGroupLootRoll.cpp`, `src/LLMChatterGroupJoin.cpp`, `src/LLMChatterGroupEmote.cpp`, `src/LLMChatterGroupQuest.cpp`, `src/LLMChatterGroup.h`, `src/LLMChatterGroupInternal.h` |
+| C++ group batching/combat/state logic | `src/LLMChatterGroup.cpp`, `src/LLMChatterGroupCombat.cpp`, `src/LLMChatterGroupLootRoll.cpp`, `src/LLMChatterGroupDiscovery.cpp`, `src/LLMChatterGroupJoin.cpp`, `src/LLMChatterGroupEmote.cpp`, `src/LLMChatterGroupQuest.cpp`, `src/LLMChatterGroup.h`, `src/LLMChatterGroupInternal.h` |
 | MultiBot-Chatless `MBOT` bridge coexistence and fallback | `src/LLMChatterGroup.cpp`; debug skip wording in `src/LLMChatterGroupCombat.cpp` |
 | C++ General-channel player logic | `src/LLMChatterPlayer.cpp` |
 | C++ BG logic | `src/LLMChatterBG.cpp`, `src/LLMChatterBG.h` |
@@ -2535,6 +2680,12 @@ Generation failures do not reassign later greetings to another channel.
 | `llm_chatter_voice` | C++ (delivery, combat reactions); agent (state, playback lease) | Host voice agent; C++ (lease query) | One row per voiced line per listener: speaker identity, text, distance/angle, generation, state, expiry, `play_until` lease |
 | `llm_chatter_voice_listener` | C++ (config load, login, logout, map change) | Host voice agent | Monotonic listener generation per bound account |
 | `llm_chatter_voice_live` | C++ (live follow, while a voice plays) | Host voice agent | Live distance/angle per speaker being heard, generation-guarded upsert |
+| `llm_reactivity_inbox` | C++ | Python | Real players' deeds waiting for the bridge; survives restarts |
+| `llm_reactivity_letters` | Python | C++ + Python | One row per letter from scheduling to delivery; unique per player, kind and key |
+| `llm_reactivity_player_state` | Python | Python | Per-character letter pacing and team |
+| `llm_reactivity_rumors` | Python | Python | Rumors unlocked or told, freshness and voiced count |
+| `llm_reactivity_rumor_voicings` | Python | Python | Rumor lines queued, waiting to be counted against delivery |
+| `llm_reactivity_fresh_rumor_zones` | Python | C++ + Python | Where a fresh rumor may be told; zone 0 means anywhere |
 
 ## Known Gaps
 

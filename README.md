@@ -58,6 +58,10 @@ Built from the ground up for **fantasy roleplay immersion**. Every system, perso
   wider world feel populated.
 * **Social guild chat**: Guildmates greet returning players, answer messages,
   hold conversations, and carry shared context forward during a session.
+* **A world that answers back**: Mail arrives after a dungeon, a raid or a
+  zone's key quest, from a bot who remembers you, and from trainers looking
+  for an apprentice, each with a gift. Friendly NPCs talk about what you
+  did, in the regions where it happened.
 * **Non-blocking architecture**: LLM work runs in a separate, concurrent
   bridge service. Worldserver queues events and delivers completed responses
   without waiting on provider calls.
@@ -400,14 +404,22 @@ lines; they are not long-term memory or rolling summaries.
 This module **replaces** built-in playerbot chat. Add to `playerbots.conf`:
 
 ```ini
-AiPlayerbot.EnableBroadcasts = 0
-AiPlayerbot.RandomBotTalk = 0
-AiPlayerbot.RandomBotEmote = 0
-AiPlayerbot.RandomBotSuggestDungeons = 0
-AiPlayerbot.EnableGreet = 0
-AiPlayerbot.GuildFeedback = 0
-AiPlayerbot.RandomBotSayWithoutMaster = 0
+Playerbots.EnableBroadcasts = 0
+Playerbots.RandomBotTalk = 0
+Playerbots.RandomBotEmote = 0
+Playerbots.RandomBotSuggestDungeons = 0
+Playerbots.EnableGreet = 0
+Playerbots.RandomBotSayWithoutMaster = 0
 ```
+
+> **Config prefix:** mod-playerbots renamed its settings from
+> `AiPlayerbot.*` to `Playerbots.*` in October 2026. If your
+> `playerbots.conf` still uses `AiPlayerbot.` keys, the module ignores all
+> of them and runs on its defaults. Signs of this include bots greeting
+> everyone with "a hearty hello" and canned broadcast lines in chat.
+> Rebuild your `playerbots.conf` from the current `playerbots.conf.dist`,
+> or rename the prefix on your existing keys. Builds older than that rename
+> still use the `AiPlayerbot.` prefix for the settings above.
 
 ### Docker
 
@@ -853,7 +865,19 @@ docker exec -i ac-database mysql -uroot -ppassword acore_characters < \
   modules/mod-llm-chatter/data/sql/characters/updates/20261022_loot_roll_comments.sql
 
 docker exec -i ac-database mysql -uroot -ppassword acore_characters < \
+  modules/mod-llm-chatter/data/sql/characters/updates/20261028_memory_context.sql
+
+docker exec -i ac-database mysql -uroot -ppassword acore_characters < \
+  modules/mod-llm-chatter/data/sql/characters/updates/20261028_memory_events.sql
+
+docker exec -i ac-database mysql -uroot -ppassword acore_characters < \
   modules/mod-llm-chatter/data/sql/characters/updates/20261029_voice_mailbox.sql
+
+docker exec -i ac-database mysql -uroot -ppassword acore_characters < \
+  modules/mod-llm-chatter/data/sql/characters/updates/20261101_memory_active_index.sql
+
+docker exec -i ac-database mysql -uroot -ppassword acore_characters < \
+  modules/mod-llm-chatter/data/sql/characters/updates/20261103_world_reactivity.sql
 
 # Non-Docker
 mysql -uroot -ppassword acore_characters < \
@@ -938,12 +962,32 @@ mysql -uroot -ppassword acore_characters < \
   data/sql/characters/updates/20261022_loot_roll_comments.sql
 
 mysql -uroot -ppassword acore_characters < \
+  data/sql/characters/updates/20261028_memory_context.sql
+
+mysql -uroot -ppassword acore_characters < \
+  data/sql/characters/updates/20261028_memory_events.sql
+
+mysql -uroot -ppassword acore_characters < \
   data/sql/characters/updates/20261029_voice_mailbox.sql
+
+mysql -uroot -ppassword acore_characters < \
+  data/sql/characters/updates/20261101_memory_active_index.sql
+
+mysql -uroot -ppassword acore_characters < \
+  data/sql/characters/updates/20261103_world_reactivity.sql
 ```
 
 Migrations are idempotent — safe to run on an already
 up-to-date database. Run them in date order after each
 `git pull` that includes new migration files.
+
+**Optional memory cleanup.** Bot memories written before 2026-10-28 can
+carry game terms ("level 30", "achievement", "quest") or relative times
+("today"), or run past the 400-character memory limit.
+`data/sql/characters/optional/memory_cleanup.sql` previews and deletes
+those rows and stale pending rows; `first_meeting` memories are never
+touched. It is never applied automatically: back up
+`llm_bot_memories` first, read the preview, then run it by hand.
 
 ---
 

@@ -581,6 +581,35 @@ LLMChatter.OpenAICompatible.BaseUrl = http://host.docker.internal:8080/v1
 #
 LLMChatter.OpenAICompatible.ApiKey =
 
+#
+#   LLMChatter.OpenAICompatible.ReasoningEffort
+#       Optional reasoning switch for the server. Leave empty to send
+#       nothing and keep the server's default. "none" asks a hybrid model
+#       to answer without reasoning; other values (low, high, ...) are
+#       passed through without validation. How it is sent is chosen by
+#       OpenAICompatible.ReasoningFormat, because servers disagree.
+#       Format: an unquoted effort name supported by your server.
+#       Default: (empty)
+#
+LLMChatter.OpenAICompatible.ReasoningEffort =
+
+#
+#   LLMChatter.OpenAICompatible.ReasoningFormat
+#       How OpenAICompatible.ReasoningEffort is sent:
+#         reasoning_effort  top-level "reasoning_effort" (OpenAI style;
+#                           llama.cpp, vLLM, LM Studio)
+#         reasoning         {"reasoning": {"effort": ...}} (OpenRouter
+#                           style gateways)
+#         thinking          {"thinking": {"type": "disabled"}} (DeepSeek
+#                           style); only the effort "none" can be sent
+#       If the server rejects a "none" (or "disabled") request, the bridge
+#       retries once without it and remembers that for this server. A real
+#       effort is never dropped: the request fails and the bridge log names
+#       these settings.
+#       Default: reasoning_effort
+#
+LLMChatter.OpenAICompatible.ReasoningFormat = reasoning_effort
+
 ###############################################################################
 # OLLAMA SETTINGS [BRIDGE] (only needed if Provider = ollama)
 ###############################################################################
@@ -751,6 +780,23 @@ LLMChatter.ChatHistoryLimit = 10
 #       Default: 1
 #
 LLMChatter.GeneralChannel.Enable = 1
+
+#
+#   LLMChatter.AltBots.Enable
+#       Let alt bots (playerbots that a real player logged in, for
+#       example with .playerbots bot add) speak in General and Guild
+#       chat alongside random bots. Party and raid chatter always
+#       includes alt bots and is not affected by this switch.
+#       Each General feature keeps its own rule for bots grouped with
+#       a real player: ambient chatter and loot brags skip them, while
+#       replies to player messages, transport arrivals and Guild chat
+#       may use them.
+#       A queued General or Guild line is dropped at delivery if its
+#       speaker is no longer a bot or alt bots were turned off.
+#       0 keeps the random-bot-only speaker selection.
+#       Default: 1
+#
+LLMChatter.AltBots.Enable = 1
 
 #
 #   LLMChatter.GeneralChat.PlayerReplyEnable
@@ -948,11 +994,20 @@ LLMChatter.TriggerIntervalSeconds = 30
 #   LLMChatter.TriggerChance
 #       Chance (0-100) per zone per interval that ambient General
 #       channel chatter fires. Bots talk unprompted about their
-#       surroundings, lore, or mood. Doubled in capital cities
-#       (via internal CityChatterMultiplier).
+#       surroundings, lore, or mood. Multiplied in capital cities
+#       by CityChatterMultiplier.
 #       Default: 15
 #
 LLMChatter.TriggerChance = 15
+
+#
+#   LLMChatter.CityChatterMultiplier
+#       Multiplier applied to TriggerChance in capital cities
+#       (result capped at 100). 1 = capitals behave like any
+#       other zone.
+#       Default: 2
+#
+LLMChatter.CityChatterMultiplier = 2
 
 #
 #   LLMChatter.ConversationChance
@@ -1706,6 +1761,63 @@ LLMChatter.ProximityChatter.BossDirectedScanCooldownSeconds = 1
 #       Default: (empty)
 #
 LLMChatter.ProximityChatter.BossSpeakerDenyEntries =
+
+###############################################################################
+# GROUP AWARENESS [BOTH]
+#
+#   A grouped bot that speaks outside party chat (/say scenes,
+#   General, Guild, yells) is told about its own group: who it
+#   travels with, who is actually nearby, and, for a party with a
+#   real player, what was recently said in party chat and what the
+#   party recently did. It then never offers to group with its own
+#   companions or meets them as strangers. Only delivered party
+#   lines from after the bot joined are used. A line written for a
+#   bot is never spoken after its group changed.
+#
+###############################################################################
+
+#
+#   LLMChatter.GroupAwareness.Enable
+#       Pass group knowledge to grouped speakers outside party
+#       chat. 0 keeps the old prompts (the stale-line guard stays
+#       active either way). [BRIDGE]
+#       Default: 1
+#
+LLMChatter.GroupAwareness.Enable = 1
+
+#
+#   LLMChatter.GroupAwareness.HistoryLines
+#       Most recent delivered party lines a grouped speaker may
+#       know (0-8). 0 keeps the roster and activity facts only.
+#       [BRIDGE]
+#       Default: 4
+#
+LLMChatter.GroupAwareness.HistoryLines = 4
+
+#
+#   LLMChatter.GroupAwareness.WindowSeconds
+#       How far back (seconds) party lines and recent party
+#       activity count as current (30-7200). [BRIDGE]
+#       Default: 600
+#
+LLMChatter.GroupAwareness.WindowSeconds = 600
+
+#
+#   LLMChatter.GroupAwareness.ActivityMaxEntries
+#       Recent quest, dungeon, boss and zone facts remembered per
+#       group (1-10). [BRIDGE]
+#       Default: 5
+#
+LLMChatter.GroupAwareness.ActivityMaxEntries = 5
+
+#
+#   LLMChatter.GroupAwareness.NearbyRadius
+#       Yards within which a group member counts as present with
+#       the speaking bot (same map and instance, 5-200). Farther
+#       members are described as elsewhere. [SERVER, .reload config]
+#       Default: 60
+#
+LLMChatter.GroupAwareness.NearbyRadius = 60
 
 ###############################################################################
 # GROUP CHATTER TUNING [SERVER]
@@ -3080,9 +3192,9 @@ LLMChatter.GuildChatter.MotdComment.MaxResponders = 2
 #   LLMChatter.GuildChatter.RankChange.SubjectReplyChance
 #       Chance (0-100) that a newcomer or changed member
 #       who is an online bot answers the comments once.
-#       Defaults: 70
+#       Defaults: JoinGreeting = 100, RankChange = 70
 #
-LLMChatter.GuildChatter.JoinGreeting.SubjectReplyChance = 70
+LLMChatter.GuildChatter.JoinGreeting.SubjectReplyChance = 100
 LLMChatter.GuildChatter.RankChange.SubjectReplyChance = 70
 
 #
@@ -4067,9 +4179,11 @@ LLMChatter.PrioritySystem.BridgeYieldEnable = 1
 ###############################################################################
 
 #
-#   LLMChatter.Memory.Enable
+#   LLMChatter.Memory.Enable [SERVER]
 #       Master toggle for the persistent memory system.
-#       When disabled, no memories are generated or surfaced.
+#       When disabled, no memories are generated or surfaced,
+#       and the worldserver skips the discovery watch. Changing
+#       it requires a worldserver restart as well.
 #       Default: 1 (enabled)
 #
 LLMChatter.Memory.Enable = 1
@@ -4077,15 +4191,21 @@ LLMChatter.Memory.Enable = 1
 #
 #   LLMChatter.Memory.AmbientChance
 #       Percent chance (0-100) per zone/subzone transition that
-#       an ambient memory is generated for a random bot.
+#       the reacting bot records an ambient memory. It holds
+#       only real facts: where the party travels, and the time
+#       of day, season and live weather; no invented incidents.
+#       None is recorded while the player or that bot is dead or
+#       a ghost.
 #       Default: 20
 #
 LLMChatter.Memory.AmbientChance = 20
 
 #
 #   LLMChatter.Memory.RecallChance
-#       Percent chance (0-100) that a returning bot references
-#       a specific past memory in its reunion greeting.
+#       Percent chance (0-100) that a returning bot's reunion
+#       greeting picks out one past memory to mention. Recall
+#       prefers memories of the current place and of the
+#       companions present, and shows how long ago each was.
 #       Default: 20
 #
 LLMChatter.Memory.RecallChance = 20
@@ -4112,11 +4232,39 @@ LLMChatter.Memory.SessionMinutes = 3
 
 #
 #   LLMChatter.Memory.MaxPerBotPlayer
-#       Maximum active memories per bot-player pair. Used
-#       memories are evicted to make room for new ones.
+#       Maximum active memories per bot-player pair, enforced
+#       on every insert. Memories already referenced and those
+#       unseen the longest are evicted first; first_meeting is
+#       never evicted.
 #       Default: 30
 #
 LLMChatter.Memory.MaxPerBotPlayer = 30
+
+#
+#   LLMChatter.Memory.TargetChars
+#       Length the memory prompt asks for, in characters
+#       ("one or two sentences, about N characters").
+#       Default: 250
+#
+LLMChatter.Memory.TargetChars = 250
+
+#
+#   LLMChatter.Memory.MaxChars
+#       Longest stored memory, in characters. Longer replies are
+#       trimmed at a sentence or word boundary; replies far
+#       over it (more than a quarter longer) are discarded.
+#       Default: 350
+#
+LLMChatter.Memory.MaxChars = 350
+
+#
+#   LLMChatter.Memory.RecallHoldoffMinutes
+#       A memory shown in a prompt is held back from recall for
+#       this many minutes, so the same few do not come back in
+#       a row.
+#       Default: 30
+#
+LLMChatter.Memory.RecallHoldoffMinutes = 30
 
 #
 #   LLMChatter.Memory.IdentityVersion
@@ -4219,8 +4367,11 @@ LLMChatter.Memory.PartyMemberGenerationChance = 50
 
 #
 #   LLMChatter.Memory.IdleRecallChance
-#       Percent chance (0-100) that idle chatter or bot
-#       questions surface a past memory for context.
+#       Percent chance (0-100) that idle chatter, a bot question
+#       or a reply to the player draws on past memories. A reply
+#       only gets memories of the same place or topic, and the
+#       bot may ignore them; only a bot question is built around
+#       one.
 #       Default: 20
 #
 LLMChatter.Memory.IdleRecallChance = 20
@@ -4233,17 +4384,99 @@ LLMChatter.Memory.IdleRecallChance = 20
 #
 LLMChatter.Memory.IdleRecallCount = 2
 
+#
+#   LLMChatter.Memory.MaxBotsPerEvent
+#       Most bots that record a memory of one group event (a
+#       boss or rare kill, an achievement), so a party does not
+#       store the same moment once per bot. Each picked bot
+#       still rolls its own generation chance. 0 disables these
+#       memories.
+#       Default: 2
+#
+LLMChatter.Memory.MaxBotsPerEvent = 2
+
+#
+#   LLMChatter.Memory.DiscoveryEnable [SERVER]
+#       Watch real players grouped with bots for newly discovered
+#       subzones (at every level, max level included) and let the
+#       party bots remember being there. 0 (or Memory.Enable = 0)
+#       stops the watch. Requires a worldserver restart.
+#       Default: 1
+#
+LLMChatter.Memory.DiscoveryEnable = 1
+
+#
+#   LLMChatter.Memory.DiscoveryGenerationChance
+#       Percent chance (0-100) that a bot records a discovery
+#       memory. Only bots within DiscoveryRange of the player at
+#       that moment, at most MaxBotsPerEvent of them; capital
+#       cities and subzones without a description never produce
+#       one. The memory carries the zone and subzone
+#       descriptions.
+#       Default: 60
+#
+LLMChatter.Memory.DiscoveryGenerationChance = 60
+
+#
+#   LLMChatter.Memory.DiscoveryMinLevel [SERVER]
+#       Minimum level of both the player and the bot for a
+#       discovery memory, so starting areas are left out. The
+#       worldserver queues nothing below it. Requires a
+#       worldserver restart.
+#       Default: 15
+#
+LLMChatter.Memory.DiscoveryMinLevel = 15
+
+#
+#   LLMChatter.Memory.DiscoveryRange [SERVER]
+#       Yards: a bot this close to the player at the moment of a
+#       discovery was there with them; one farther away was not.
+#       Requires a worldserver restart.
+#       Default: 100
+#
+LLMChatter.Memory.DiscoveryRange = 100
+
+#
+#   LLMChatter.Memory.MaxDiscoveriesPerSession
+#       Most discoveries remembered per party session. One
+#       discovery counts once, however many bots remember it,
+#       and only when at least one bot passed its chance roll.
+#       A levelling player discovers a subzone every few
+#       minutes, so this keeps the journal and the LLM calls
+#       bounded.
+#       Default: 3
+#
+LLMChatter.Memory.MaxDiscoveriesPerSession = 3
+
+#
+#   LLMChatter.Memory.DuelGenerationChance
+#       Percent chance (0-100) that a bot remembers a settled
+#       duel fought by a bot of its group or by the player, won
+#       or lost and whoever the opponent, as a friendly training
+#       spar. An opponent from outside the party is described
+#       by gender, race and class. The duelling bots roll it, and
+#       up to MaxBotsPerEvent other bots the worldserver saw able
+#       to watch the duel.
+#       Interrupted duels are never remembered.
+#       Default: 60
+#
+LLMChatter.Memory.DuelGenerationChance = 60
+
 ###############################################################################
 # BACKSTORY
 ###############################################################################
 
 #
-#   LLMChatter.Backstory.Enable [BRIDGE]
+#   LLMChatter.Backstory.Enable [BRIDGE] [SERVER]
 #       Master switch for bot background stories.
 #       When enabled, an LLM-generated backstory is
 #       created for each bot when they join a group.
 #       The backstory is persistent across sessions.
-#       Requires bridge restart to take effect.
+#       The worldserver reads it too, only to tell the
+#       Chatter Companion addon that no story will be
+#       written (Regenerate Story, trait changes).
+#       Requires bridge restart to take effect; the
+#       worldserver picks it up with .reload config.
 #       Default: 1
 #
 LLMChatter.Backstory.Enable = 1
@@ -4970,6 +5203,230 @@ LLMChatter.Screenshot.Proximity.RequestTimeoutSeconds = 5
 #       Default: 60
 #
 LLMChatter.Screenshot.Proximity.MaxAgeSeconds = 60
+
+###################################################################################################
+# WORLD REACTIVITY: LETTERS
+#
+#   Letters reach the player's mailbox, each with a gift, in answer to
+#   what the player did. Most settings are read by the bridge; restart
+#   it after edits. Requires the 20261103 migrations in data/sql.
+#
+#   Turning a letter type off stops new deeds and new letters of that
+#   type once the process has loaded the config: restart the bridge,
+#   and use .reload config for the keys the worldserver reads. Letters
+#   already scheduled or written are not cancelled.
+#
+#   LLMChatter.Letters.Enable
+#       Master switch for letters. Also read by the worldserver.
+#       Default: 1 (enabled)
+#
+LLMChatter.Letters.Enable = 1
+
+#
+#   LLMChatter.Letters.PollSeconds
+#       How often the bridge reads new deeds and writes due letters.
+#       Default: 30
+#
+LLMChatter.Letters.PollSeconds = 30
+
+#
+#   LLMChatter.Letters.DeliveryPollSeconds
+#       How often the worldserver sends letters that are ready.
+#       Worldserver setting: reload server config after changing it.
+#       Default: 15
+#
+LLMChatter.Letters.DeliveryPollSeconds = 15
+
+#
+#   LLMChatter.Letters.BatchSize
+#       Most letters written per pass, to keep LLM calls even.
+#       Default: 3
+#
+LLMChatter.Letters.BatchSize = 3
+
+#
+#   LLMChatter.Letters.MaxChars
+#       Target letter length. It only steers the prompt: the model is
+#       asked for one word per 8 of these, and the letter it writes is
+#       delivered whole.
+#       Default: 900
+#
+LLMChatter.Letters.MaxChars = 900
+
+#
+#   LLMChatter.Letters.MaxSubjectChars
+#       Target subject length, in the prompt only. A subject is cut
+#       only past its 128-character column, at a whole word.
+#       Default: 60
+#
+LLMChatter.Letters.MaxSubjectChars = 60
+
+#
+#   LLMChatter.Letters.Memories.Enable
+#       Letters from a bot that shares memories with the player and is
+#       not in their group, with a gift for the player's level.
+#       Default: 1 (enabled)
+#
+LLMChatter.Letters.Memories.Enable = 1
+
+#
+#   LLMChatter.Letters.Memories.CooldownMinDays
+#   LLMChatter.Letters.Memories.CooldownMaxDays
+#       Days between memory letters. Rolled anew after each letter.
+#       Defaults: 7, 10
+#
+LLMChatter.Letters.Memories.CooldownMinDays = 7
+LLMChatter.Letters.Memories.CooldownMaxDays = 10
+
+#
+#   LLMChatter.Letters.Memories.PreciousChance
+#       Percent chance (0-100) that a memory letter's gift may be one
+#       of the rare treats in the common gift table.
+#       Default: 10
+#
+LLMChatter.Letters.Memories.PreciousChance = 10
+
+#
+#   LLMChatter.Letters.Dungeons.Enable
+#   LLMChatter.Letters.Dungeons.Chance
+#   LLMChatter.Letters.Dungeons.DelayMinDays
+#   LLMChatter.Letters.Dungeons.DelayMaxDays
+#       Letter after a dungeon achievement: percent chance, decided once
+#       per dungeon, and days until it arrives.
+#       Defaults: 1, 50, 2, 4
+#
+LLMChatter.Letters.Dungeons.Enable = 1
+LLMChatter.Letters.Dungeons.Chance = 50
+LLMChatter.Letters.Dungeons.DelayMinDays = 2
+LLMChatter.Letters.Dungeons.DelayMaxDays = 4
+
+#
+#   LLMChatter.Letters.Raids.Enable
+#   LLMChatter.Letters.Raids.Chance
+#   LLMChatter.Letters.Raids.DelayMinDays
+#   LLMChatter.Letters.Raids.DelayMaxDays
+#       The same for raid achievements.
+#       Defaults: 1, 100, 4, 6
+#
+LLMChatter.Letters.Raids.Enable = 1
+LLMChatter.Letters.Raids.Chance = 100
+LLMChatter.Letters.Raids.DelayMinDays = 4
+LLMChatter.Letters.Raids.DelayMaxDays = 6
+
+#
+#   LLMChatter.Letters.Quests.Enable
+#   LLMChatter.Letters.Quests.Chance
+#   LLMChatter.Letters.Quests.DelayMinDays
+#   LLMChatter.Letters.Quests.DelayMaxDays
+#       The same for each zone's chosen quest.
+#       Defaults: 1, 100, 4, 6
+#
+LLMChatter.Letters.Quests.Enable = 1
+LLMChatter.Letters.Quests.Chance = 100
+LLMChatter.Letters.Quests.DelayMinDays = 4
+LLMChatter.Letters.Quests.DelayMaxDays = 6
+
+#
+#   LLMChatter.Letters.Starters.Enable
+#   LLMChatter.Letters.Starters.FirstMinLevel
+#   LLMChatter.Letters.Starters.FirstMaxLevel
+#   LLMChatter.Letters.Starters.SecondMinLevel
+#   LLMChatter.Letters.Starters.SecondMaxLevel
+#       A trainer invites the player to learn a profession, with a
+#       starter kit. Two letters per character, each at a random level
+#       in its range, about different professions, and only while the
+#       character has a free profession slot.
+#       Defaults: 1, 5, 15, 15, 25
+#
+LLMChatter.Letters.Starters.Enable = 1
+LLMChatter.Letters.Starters.FirstMinLevel = 5
+LLMChatter.Letters.Starters.FirstMaxLevel = 15
+LLMChatter.Letters.Starters.SecondMinLevel = 15
+LLMChatter.Letters.Starters.SecondMaxLevel = 25
+
+#
+#   LLMChatter.Letters.Professions.Enable
+#   LLMChatter.Letters.Professions.FirstLevel
+#   LLMChatter.Letters.Professions.IntervalMinLevels
+#   LLMChatter.Letters.Professions.IntervalMaxLevels
+#       A trainer shares surplus materials suited to the player's skill.
+#       The first letter comes at FirstLevel, then one every so many
+#       levels, rolled anew each time.
+#       Defaults: 1, 25, 10, 16
+#
+LLMChatter.Letters.Professions.Enable = 1
+LLMChatter.Letters.Professions.FirstLevel = 25
+LLMChatter.Letters.Professions.IntervalMinLevels = 10
+LLMChatter.Letters.Professions.IntervalMaxLevels = 16
+
+###################################################################################################
+# WORLD REACTIVITY: RUMORS
+#
+#   Friendly and neutral NPCs near the player talk about what the player
+#   did. Rumors replace the topic of an ordinary proximity scene, so
+#   they need LLMChatter.ProximityChatter.Enable.
+#
+#   Turning a rumor type off stops new rumors of that type once the
+#   bridge has restarted; .reload config applies Rumors.Enable to the
+#   worldserver. Rumors already fresh and lines already queued are not
+#   cancelled.
+#
+#   LLMChatter.Rumors.Enable
+#       Master switch for rumors. Also read by the worldserver.
+#       Default: 1 (enabled)
+#
+LLMChatter.Rumors.Enable = 1
+
+#
+#   LLMChatter.Rumors.RefreshSeconds
+#       How often the worldserver reloads the fresh rumors it keeps in
+#       memory (one async query). A new rumor can wait this long before
+#       it skips the ambient roll. Read by the worldserver: apply with
+#       .reload config. Minimum 1.
+#       Default: 10
+#
+LLMChatter.Rumors.RefreshSeconds = 10
+
+#
+#   LLMChatter.Rumors.Achievements.Enable
+#   LLMChatter.Rumors.Quests.Enable
+#   LLMChatter.Rumors.Dungeons.Enable
+#       Each kind of rumor. Dungeons includes raids.
+#       Defaults: 1, 1, 1
+#
+LLMChatter.Rumors.Achievements.Enable = 1
+LLMChatter.Rumors.Quests.Enable = 1
+LLMChatter.Rumors.Dungeons.Enable = 1
+
+#
+#   LLMChatter.Rumors.Chance
+#       Percent chance that a scene with no fresh rumor uses an older one.
+#       Default: 15
+#
+LLMChatter.Rumors.Chance = 15
+
+#
+#   LLMChatter.Rumors.FreshVoicings
+#       How many delivered lines a new rumor keeps top priority for.
+#       Default: 2
+#
+LLMChatter.Rumors.FreshVoicings = 2
+
+#
+#   LLMChatter.Rumors.RepeatCooldownMinutes
+#       Minutes before an older rumor about a player can be told again.
+#       Default: 180
+#
+LLMChatter.Rumors.RepeatCooldownMinutes = 180
+
+#
+#   LLMChatter.Rumors.AddressedChance
+#       Percent chance (0-100) that a quest or dungeon rumor is spoken
+#       to the player, recognising them; otherwise it is passed on as
+#       local news. Achievement rumors are always spoken to the player.
+#       Default: 50
+#
+LLMChatter.Rumors.AddressedChance = 50
 
 ###############################################
 # Voice (TTS) Feature (Experimental PoC)

@@ -61,7 +61,22 @@ from chatter_shared import (
     parse_extra_data,
 )
 
+from chatter_party_presence import (
+    GUILD_PRESENCE_CHANNEL,
+    with_group_presence,
+)
+
 logger = logging.getLogger(__name__)
+
+
+def _with_presence(prompt, db, config, extra, speakers):
+    """Each grouped speaker's knowledge of its own group (issue
+    #94); the prompt is unchanged when none is grouped."""
+    return with_group_presence(
+        prompt, db, config, extra,
+        [(s['guid'], s['name']) for s in speakers],
+        GUILD_PRESENCE_CHANNEL,
+    )
 
 
 def _responder_count(
@@ -153,6 +168,7 @@ def _subject_reply(
     messages: List[Dict],
     guild_context: List[str],
     chance_key: str,
+    chance_default: int,
     metadata: Dict,
 ) -> List[Dict]:
     """Let an online bot newcomer or changed member answer once."""
@@ -168,7 +184,7 @@ def _subject_reply(
     if _speaker_faction(subject['speaker']) != faction:
         return []
     if random.randint(1, 100) > _bounded_percent(
-        config, PREFIX + chance_key, 70,
+        config, PREFIX + chance_key, chance_default,
     ):
         return []
     subject = prepare_guild_speakers(db, client, config, [subject])[0]
@@ -202,6 +218,7 @@ def _subject_reply(
         scenario,
         maximum,
     )
+    prompt = _with_presence(prompt, db, config, extra, [subject])
     reply_metadata = dict(metadata)
     reply_metadata['guild_subject_reply'] = True
     return generate(
@@ -221,6 +238,7 @@ def _run_event(
     responders_default: int,
     build_scenario,
     chance_key: str = '',
+    chance_default: int = 70,
 ) -> bool:
     event_id = safe_int(event.get('id'))
     if not _config_enabled(config, PREFIX + enable_key):
@@ -284,6 +302,7 @@ def _run_event(
         responders, guild_name, faction, mode, guild_context,
         scenario, maximum, first_names=address,
     )
+    prompt = _with_presence(prompt, db, config, extra, responders)
     messages = generate(
         client, config, event_id, event_type,
         prompt, names, maximum, metadata,
@@ -296,6 +315,7 @@ def _run_event(
             responders, guild_name, faction, mode, guild_context,
             scenario, maximum, first_names=address,
         )
+        prompt = _with_presence(prompt, db, config, extra, responders)
         messages = generate(
             client, config, event_id, event_type,
             prompt, names, maximum, metadata,
@@ -310,7 +330,7 @@ def _run_event(
         reply = _subject_reply(
             db, client, config, event_id, event_type, extra,
             subject, situation, messages, guild_context,
-            chance_key, metadata,
+            chance_key, chance_default, metadata,
         )
 
     guid_by_name = {
@@ -461,6 +481,7 @@ def process_guild_member_join_event(db, client, config, event):
         'JoinGreeting.MaxResponders', 3,
         _join_scenario,
         chance_key='JoinGreeting.SubjectReplyChance',
+        chance_default=100,
     )
 
 

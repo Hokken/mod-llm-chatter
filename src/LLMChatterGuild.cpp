@@ -5,6 +5,7 @@
 #include "LLMChatterGuild.h"
 
 #include "LLMChatterConfig.h"
+#include "LLMChatterGroupAwareness.h"
 #include "LLMChatterShared.h"
 
 #include "DatabaseEnv.h"
@@ -310,10 +311,8 @@ std::vector<Player*> GetEligibleGuildBots(
 {
     std::vector<Player*> mentionedBots;
     std::vector<Player*> otherBots;
-    auto allBots = sRandomPlayerbotMgr.GetAllBots();
-    for (auto const& pair : allBots)
+    for (Player* bot : GetChatterBots())
     {
-        Player* bot = pair.second;
         if (!bot || !bot->IsInWorld()
             || !bot->IsAlive()
             || bot->IsInCombat()
@@ -514,6 +513,8 @@ void HandleGuildPlayerMessage(
         ChatterJsonEscape(message),
         teamName,
         candidates);
+    // Group facts and guards for every candidate (issue #94).
+    AppendCandidateGroups(extraData, bots);
 
     QueueChatterEvent(
         "guild_player_message",
@@ -670,6 +671,8 @@ bool QueueGuildLoginGreeting(
         pending.initialDelaySeconds,
         pending.initialDelayBand,
         candidates);
+    // Group facts and guards for every candidate (issue #94).
+    AppendCandidateGroups(extraData, bots);
 
     QueueChatterEvent(
         "guild_login_greeting",

@@ -1,5 +1,335 @@
 # Changelog
 
+### 2026-11-27 - Quieter Anthropic SDK Logs
+
+* The bridge log no longer shows an "HTTP Request: POST ..." line for every
+  Anthropic call. The Anthropic 1.x SDK logs through `httpx2`, which the
+  existing `httpx`/`openai` suppression did not cover; `httpx2` and
+  `anthropic` are now kept at warnings and errors too, as in mod-llm-guide.
+* No behaviour, configuration or database changes.
+
+### 2026-11-27 - Reasoning Switch for OpenAI-Compatible Servers
+
+* **New, optional**: `LLMChatter.OpenAICompatible.ReasoningEffort` (empty by
+  default) with `LLMChatter.OpenAICompatible.ReasoningFormat`
+  (`reasoning_effort`, `reasoning` or `thinking`) asks a hybrid model on a
+  generic server to answer without reasoning, in the wire shape that server
+  expects. A rejected `none`/`disabled` request is retried once without it and
+  remembered for that server; a real effort is never dropped. Added to both
+  config templates. The startup health check shows the setting and warns when
+  it cannot be sent (an unknown format, or a real effort with the `thinking`
+  format).
+* **Shared with mod-llm-guide**: `tools/llm_compat.py` gains an opt-in
+  one-retry policy for cut-off or empty answers and
+  `strip_reasoning_wrappers()`. The chatter does not use them; its requests
+  and replies are unchanged. Corrections learned from an `openai_compatible`
+  server's rejections are now kept per base URL.
+* No behaviour change with the default settings; no database changes.
+
+### 2026-11-27 - Provider Request Builder Shared With mod-llm-guide
+
+* The provider request building (OpenAI-compatible request options,
+  Anthropic thinking and budget, Google and OpenRouter options, generic
+  OpenAI-compatible client settings, attribution headers, model aliases)
+  moved from `tools/chatter_llm.py` into `tools/llm_providers.py`, which
+  is mirrored verbatim in mod-llm-guide. Existing imports from
+  `chatter_llm` keep working.
+* A wire-level request snapshot test proves every provider sends exactly
+  the same requests as before.
+* No behaviour, configuration or database changes.
+
+### 2026-11-27 - Model Compatibility Layer Shared With mod-llm-guide
+
+* `tools/llm_compat.py` is now mirrored verbatim in mod-llm-guide, and a
+  test keeps the two copies identical when both modules are installed.
+* The OpenRouter routing warning no longer names a chatter-specific key; it
+  says to clear the module's `OpenRouter.ReasoningEffort` setting.
+* No behaviour, configuration or database changes.
+
+### 2026-11-17 - Chatter No Longer Stops When an Alt Bot Logs Out
+
+* **All chatter went silent after one of your own alt bots logged
+  out**: on any logout the server marks every character of that account
+  offline in the database. An alt bot uses your account, so its logout
+  flagged the character you were playing as offline too. The bridge
+  then believed nobody was playing, cleared its session data and
+  stopped: no party, greeting, Guild or General lines until you
+  relogged.
+* The module now marks only the character that actually left as
+  offline. Random bots that share an account are covered the same way.
+* Requires a worldserver rebuild, and a core that has the
+  `OnPlayerCanMarkAccountOffline` hook (AzerothCore since 2026-09-23;
+  update the Playerbot branch if the build reports the hook as
+  unknown). No config change or database migration.
+
+### 2026-11-16 - Every Guild Join Is Welcomed and Answered
+
+* **Every newcomer is welcomed**: the quieter preset rolled
+  `LLMChatter.GuildChatter.JoinGreeting.Chance = 70`, so about 3 in 10
+  guild joins got no welcome in Guild chat. It is now 100, the same as
+  the default template. The preset still limits the welcome to 2 bots.
+* **A bot newcomer always answers**: after the welcome, a bot or alt bot
+  that just joined now always replies once.
+  `LLMChatter.GuildChatter.JoinGreeting.SubjectReplyChance` is 100 in
+  the default template (was 70) and in the quieter preset (was 50), and
+  100 when the key is missing. Rank-change replies are unchanged.
+* To get both on an existing config, set the two keys to 100, run
+  `.reload config` and restart the chatter bridge. No rebuild or
+  database migration.
+
+### 2026-11-16 - Saved Backstories Survive a Pending Regeneration
+
+* **A story you save is not erased by an older regeneration**: asking for
+  a new backstory, or changing a bot's traits, queues a regeneration job.
+  The job used to begin by clearing the stored story, so a story saved
+  with `.llmc setbackstory` (or a chunked `bs` upload) before the job ran
+  was wiped and replaced. The worldserver already clears the story when
+  it queues the job, so the job no longer clears it again: a story it
+  finds was written after it was queued, and is kept.
+* Restart only the chatter bridge. No worldserver rebuild or database
+  migration is needed.
+
+### 2026-11-16 - No Waiting for a Story That Is Switched Off
+
+* **The addon is told when stories are off**: with
+  `LLMChatter.Backstory.Enable = 0`, Regenerate Story used to clear the
+  stored story and leave the Chatter Companion addon waiting two minutes
+  for one that was never written. The worldserver now answers
+  `ERROR disabled` at once and leaves the stored story in place.
+* **Trait changes say so too**: the reply to a trait change that only
+  regenerates the tone is `UPDATED <guid> <name> changed nostory`, and no
+  story job is queued. Addons that predate the extra word ignore it.
+* `LLMChatter.Backstory.Enable` is now read by the worldserver as well as
+  the bridge (`.reload config` for the worldserver, a restart for the
+  bridge).
+* **Addon reference brought up to date**: `docs/chatter-addon-reference.md`
+  and the related notes describe Chatter Companion 1.2.0: the bot list,
+  story editing, the shared poll and the save lifecycle.
+* Needs a worldserver rebuild. No database migration.
+
+### 2026-11-16 - Alt Bots in General and Guild Chat
+
+* **Alt bots join General and Guild chat**: bots a real player logged in
+  (for example with `.playerbots bot add`) can now speak in General and
+  Guild chat, not only in party chat (#98). Each feature keeps its rule
+  for bots grouped with you: ambient General chatter and loot brags still
+  skip them.
+* **New switch**: `LLMChatter.AltBots.Enable` (default 1). Set it to 0
+  to keep random-bot-only General and Guild speakers.
+* **Fairer General replies**: the bots that may answer a player in
+  General are now drawn at random from every eligible bot in the zone,
+  so the same few bots no longer get every reply.
+* **Safer delivery**: a queued General or Guild line is dropped if its
+  speaker is no longer a bot by the time it is sent, for example after
+  the character was logged back in on a client.
+
+### 2026-11-16 - Group Composition Includes the Player
+
+* **The player counts in group composition comments**: after bots join,
+  the comment now considers every current group member. Bots use their
+  stored playerbot roles instead of class guesses; human players use
+  conservative talent-spec inference, so a Holy Priest player is no
+  longer omitted from the healer count (#97).
+* **Unknown roles stay unknown**: ambiguous specs, failed lookups and
+  incomplete membership no longer produce definite claims that the group
+  has or lacks a tank or healer. The speaking bot's role also informs its
+  roleplay perspective in the composition comment.
+
+### 2026-11-16 - World Reactivity: Letters and Rumors
+
+* **Letters**: the world now writes to the player. Each letter is written
+  by the LLM from facts, arrives in the mailbox with a gift, and works
+  for offline characters too. Letters reach you after a dungeon (50%,
+  2-4 days) or a raid (4-6 days), after each zone's key quest (4-6 days),
+  from a bot who remembers you (every 7-10 days), from a trainer looking
+  for an apprentice (twice, at levels 5-25, with a starter kit), and from
+  a trainer sharing surplus materials for your skill (from level 25,
+  every 10-16 levels). Each dungeon, raid or quest writes to you once.
+  The writer knows who they are (their people and allegiance where the
+  table records them), and a letter arrives whole, never cut short.
+* **Rumors**: friendly and neutral NPCs talk about what you did. A new
+  rumor is told at the first chance, then joins the rest once it has
+  reached you twice. Quest and dungeon rumors stay in their regions;
+  achievement rumors travel and come up by how rare the deed is. An NPC
+  either recognises you and speaks to you, even in a conversation
+  between NPCs, or passes it on as local news.
+* **Gifts** are ordinary existing items, chosen to fit the place and the
+  sender: food, potions, herbs, gems, trade goods, and for raids the
+  valuable goods of their tier. Letters name every gift the way the
+  mailbox shows it.
+* **Settings**: `LLMChatter.Letters.*` and `LLMChatter.Rumors.*`, with
+  every letter and rumor type switchable alone and quieter values in the
+  quieter preset. Turning a type off stops new deeds and new letters or
+  rumors of that type once the bridge has restarted (and, for the
+  worldserver's keys, after `.reload config`); what is already in flight
+  plays out. Apply the new characters SQL.
+* **No travel memories as a ghost**: a bot no longer records a quiet
+  moment on the road while it or the player is dead or running back as a
+  ghost (#96, thanks Vladimir37).
+* **Builds cleanly**: `LLMChatterReactivity.h` now includes the core type
+  definitions it uses, so the module compiles.
+
+### 2026-11-16 - Zone Intrusion Yells in Character
+
+* **A defender's warning fits the place and the people**: when an enemy
+  enters faction territory, the defending bot now knows where it is (the
+  zone and the part of it, described in roleplay), who it is and who the
+  enemy is (their people and calling), and yells in its own voice and
+  personality. In roleplay the yell no longer mentions the enemy's level.
+* **Only cities are called cities**: a yell about Durotar or the Barrens
+  no longer calls them "your faction's capital city". Real cities are
+  "your faction's city", anywhere else is "your faction's territory".
+* **Yells finish their sentence**: they are kept to one or two short
+  sentences and are no longer cut off mid-word (#96, thanks Vladimir37).
+
+### 2026-11-14 - Grouped Bots Remember Their Group Outside Party Chat
+
+* **Party bots no longer meet their own party as strangers**: a bot in
+  your group that joins a nearby `/say` scene now knows who it travels
+  with, who is actually here, where it is, what was recently said in
+  party chat and what the party recently did. It no longer asks its own
+  companions to group up (#94). It only knows party lines that were
+  really delivered after it joined. Raid members know only raid chat.
+  Other speakers, NPCs included, know none of it.
+* **The same in General**: a party bot that answers a player in General,
+  or remarks on an arriving boat or zeppelin, also knows its own group
+  and no longer treats its party members as strangers there.
+* **And in Guild chat**: guild replies, login greetings, member news,
+  idle guild chatter and the guild meet greeting all know a grouped
+  bot's own group, and so does a bot yelling at an enemy intruder.
+* **Lines from a changed group are not spoken**: a line written for a bot
+  is dropped if the bot's group changed before delivery. This covers
+  leave, join, rejoin, a companion coming or going, a subgroup move,
+  disband and a server restart. The rest of that scene is cancelled, and
+  the scene stops taking replies.
+* **New settings** `LLMChatter.GroupAwareness.Enable`, `HistoryLines`,
+  `WindowSeconds`, `ActivityMaxEntries` and `NearbyRadius`.
+
+### 2026-11-13 - Proximity Replies Delivered Again
+
+* **Replies in proximity scenes are no longer lost**: when the player
+  answered a nearby bot or NPC, the reply event was written with a
+  missing closing quote, so MySQL rejected it as invalid JSON
+  (errno 3140) and no reply came. The event is now valid and the
+  speaker answers again (#95).
+
+### 2026-11-09 - Party Replies Without Repeats
+
+* **No more repeated or copied lines in party replies**: when several
+  bots answer a player's party message together, each bot now speaks
+  once. A line that repeats an earlier one word for word, ignoring a
+  leading action, is dropped. Lines are dropped whole, never cut. If only
+  one line is left it is sent as a single reply, and if none is left the
+  usual single-bot reply answers instead (#93).
+* **A message to the whole party goes to someone new**: when the player
+  speaks to the group rather than one bot, the first reply no longer goes
+  to the bot that just spoke, as long as the party has another bot.
+
+### 2026-11-08 - Quieter General in Capital Cities
+
+* **New setting `LLMChatter.CityChatterMultiplier`**: capital cities have
+  always doubled the ambient General chance, but this was hidden. It is now
+  a documented setting (default 2, unchanged).
+* **The quieter preset is quieter in capitals**: it sets the multiplier to 1,
+  so a capital is no busier than any other zone, and returns
+  `ConversationChance` to the default 40 (it was 50, above the default).
+  In Darnassus this took ambient General from about six lines every five
+  minutes to an occasional line.
+
+### 2026-11-08 - Playerbots Config Prefix
+
+* **Disable Default Bot Chat uses the new key names**: mod-playerbots
+  renamed its settings from `AiPlayerbot.*` to `Playerbots.*` in October
+  2026, so the README's recommended settings now use the new prefix.
+  `GuildFeedback` was dropped because mod-playerbots no longer reads it. A
+  note explains that a `playerbots.conf` still using `AiPlayerbot.` keys is
+  ignored entirely, which shows up as bots greeting everyone with "a hearty
+  hello" and as canned broadcast lines. The broadcast tip in the
+  documentation now uses the new name too.
+
+### 2026-11-02 - Truer Bot Memories
+
+* **Memories stay true to the character and the world**: the memory
+  prompt now sees the bot's personality, voice and (in roleplay) a short
+  backstory excerpt it must never contradict, and the other party members.
+  It records only what happened: no invented incidents, no words, feelings
+  or decisions written for the player, no outcomes that did not happen, no
+  "today". In roleplay it never mentions levels, achievements, quests or
+  other game terms; a memory with nothing true to record is not stored.
+  Memories are one or two sentences of about 250 characters again, as
+  before the one-sentence limit; both the length asked for and the cap
+  are now settings.
+* **New memories**: when the player discovers a new subzone, party bots
+  within 100 yards remember being there with them, with the zone and
+  subzone descriptions (both at level 15 or higher, never in capital
+  cities, never for a subzone without a description; detected at every
+  level, including the cap; at most three discoveries per session). A
+  settled duel fought by a party bot or by the player, whoever the
+  opponent, is remembered as a friendly training spar by the duellists
+  and by up to two bots who could see it; an opponent from outside the
+  party is described by gender, race and class.
+* **Quest memories know the task**: they now carry how the quest-giver
+  summed up the task (or described it, when there is no summary), and
+  what they said when it was done, in the module language with the
+  player's name filled in.
+* **Right actor, real facts**: achievement memories say who earned them,
+  and number milestones ("Level 30") are skipped in roleplay. Ambient
+  memories record only the place, time of day, season and weather, and
+  carry the zone and subzone descriptions as background; a place with no
+  description gets no travel memory. Level-up memories say what grew,
+  by calling, as the party reaction does (a warrior's strength, a
+  hunter's aim). A
+  player's message is remembered only by the bot that answered, and never
+  for greetings, commands or lines marked OOC (`((...))`, `[ooc]`).
+* **Better recall**: memories of the current place and of companions who
+  are present come first, recent and weighty ones rank higher, and ones
+  shown in the last half hour wait. Each memory shows how long ago it
+  happened. Greetings and replies may mention one instead of being told
+  to, while idle chatter still makes a memory its subject; normal-mode
+  prompts always ask for a player's paraphrase.
+* **Fixes**: the per-pair cap now holds on every path, even when several
+  memories are written at once, and eviction drops shown and long-unseen
+  memories first instead of random ones; entering a dungeon with
+  the party now records a dungeon memory (once per session); after a bridge
+  restart pending memories still settle and player-message memories keep
+  working; sessions that end without a farewell settle within one cleanup
+  tick instead of at the next bridge start.
+* **Roleplay fixes elsewhere**: wherever a character's race and class are
+  described, the race+class lore note follows too (for example the
+  Farstriders for a Blood Elf Hunter; `LLMChatter.RaceClassNotes.Enable`).
+  NPCs overheard talking among themselves no longer turn to the player or
+  the bots: they get no player description and may only address nearby
+  NPCs. In roleplay, party events in the conversation thread are named
+  in-world ("a task finished and handed in", not "quest complete"), so
+  idle chatter no longer says "Quest done".
+  Quest reactions and conversations get the quest text with its
+  placeholders filled in (no more "$B$B" or "$N") and cut at a whole
+  sentence, instead of stopping mid-sentence at 200 characters.
+  Weather no longer follows the player into zones without weather:
+  after leaving a rainy zone for Durotar or Orgrimmar, prompts there no
+  longer say it is raining.
+  Tone and backstory generation now see the bot's gender, its race's
+  outlook and history, its class calling and the race+class note.
+  A bot's roleplay greeting and farewell now carry its race+class note
+  too. New backstories are no longer cut off mid-sentence: they get
+  twice the room, and a story that still runs out is trimmed to its last
+  full sentence.
+* **New settings**: `LLMChatter.Memory.MaxBotsPerEvent` (default 2,
+  quieter 1) limits how many bots record one boss, rare or achievement;
+  `LLMChatter.Memory.DiscoveryEnable` (worldserver, default 1),
+  `.DiscoveryGenerationChance` (60, quieter 40), `.DiscoveryMinLevel` (15,
+  also checked by the worldserver), `.DiscoveryRange` (worldserver, 100
+  yards), `.MaxDiscoveriesPerSession` (3, quieter 1) and
+  `.DuelGenerationChance` (60, quieter 40); `.TargetChars` (250) and
+  `.MaxChars` (350) for the memory length; `.RecallHoldoffMinutes` (30).
+  `LLMChatter.Memory.Enable` is now read by the worldserver too: with
+  memories off it skips the discovery watch.
+* Needs the `data/sql/characters/updates/20261028_memory_context.sql`,
+  `20261028_memory_events.sql` and `20261101_memory_active_index.sql`
+  updates, a worldserver rebuild and a bridge restart. The optional `data/sql/characters/optional/memory_cleanup.sql`
+  removes older roleplay memories with game terms (English only), "today"
+  or over 350 characters; it is never applied automatically.
+
 ### 2026-10-31 - Builds Again With the Latest mod-playerbots
 
 * **Worldserver links again**: recent mod-playerbots added its own global

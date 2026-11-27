@@ -5,7 +5,9 @@
 #include "LLMChatterConfig.h"
 #include "LLMChatterAmbient.h"
 #include "LLMChatterBG.h"
+#include "LLMChatterBotSource.h"
 #include "LLMChatterGroup.h"
+#include "LLMChatterGroupAwareness.h"
 #include "LLMChatterGroupInternal.h"
 #include "LLMChatterGuildPvP.h"
 #include "LLMChatterShared.h"
@@ -36,6 +38,7 @@
 #include <map>
 #include <mutex>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -292,6 +295,9 @@ static void HandleEnemyZoneIntrusion(
     std::string zoneName = GetZoneName(newZone);
     if (zoneName.empty())
         zoneName = "Unknown";
+    uint32 areaId = player->GetAreaId();
+    std::string subzoneName = areaId != newZone
+        ? GetAreaNameForLocale(areaId) : "";
 
     uint8 intruderClass = player->getClass();
     uint8 intruderRace = player->getRace();
@@ -318,6 +324,10 @@ static void HandleEnemyZoneIntrusion(
                 isCapital ? "true" : "false") + ","
         "\"zone_name\":\"" +
             ChatterJsonEscape(zoneName) + "\","
+        "\"area_id\":" +
+            std::to_string(areaId) + ","
+        "\"subzone_name\":\"" +
+            ChatterJsonEscape(subzoneName) + "\","
         "\"defender_guid\":" +
             std::to_string(defGuid) + ","
         "\"defender_name\":\"" +
@@ -329,6 +339,8 @@ static void HandleEnemyZoneIntrusion(
         "\"defender_level\":" +
             std::to_string(defLevel) +
         "}";
+    // The defender's own group facts and guard (issue #94).
+    AppendCandidateGroups(extraData, {defender});
 
     extraData = EscapeString(extraData);
 
@@ -442,9 +454,15 @@ static void HandleBotEntersEnemyTerritory(
         CommitIntrusionState(guid, newZone, now);
     }
 
+    bool isCapital =
+        (area->flags & AREA_FLAG_CAPITAL) != 0;
+
     std::string zoneName = GetZoneName(newZone);
     if (zoneName.empty())
         zoneName = "Unknown";
+    uint32 areaId = player->GetAreaId();
+    std::string subzoneName = areaId != newZone
+        ? GetAreaNameForLocale(areaId) : "";
 
     uint8 intruderClass = player->getClass();
     uint8 intruderRace = player->getRace();
@@ -463,9 +481,15 @@ static void HandleBotEntersEnemyTerritory(
         "\"intruder_level\":" +
             std::to_string(intruderLevel) + ","
         "\"intruder_is_bot\":true,"
-        "\"is_capital\":true,"
+        "\"is_capital\":" +
+            std::string(
+                isCapital ? "true" : "false") + ","
         "\"zone_name\":\"" +
             ChatterJsonEscape(zoneName) + "\","
+        "\"area_id\":" +
+            std::to_string(areaId) + ","
+        "\"subzone_name\":\"" +
+            ChatterJsonEscape(subzoneName) + "\","
         "\"defender_guid\":" +
             std::to_string(defGuid) + ","
         "\"defender_name\":\"" +
@@ -480,6 +504,8 @@ static void HandleBotEntersEnemyTerritory(
             std::to_string(
                 defender->GetLevel()) +
         "}";
+    // The defender's own group facts and guard (issue #94).
+    AppendCandidateGroups(extraData, {defender});
 
     extraData = EscapeString(extraData);
 
@@ -512,6 +538,35 @@ static void HandleBotEntersEnemyTerritory(
 
 std::mutex _rejoinMutex;
 std::vector<PendingRejoin> _pendingRejoins;
+
+// Every bot that could answer a General message in this zone, with no
+// cap: the capped reply sample plus the recent General speakers the
+// bridge may add (chatter_general._add_recent_general_speakers). Each
+// gets a group snapshot and a membership guard (issue #94), so no
+// General speaker escapes either. Selection itself is unchanged.
+static std::vector<Player*> CollectGeneralGuardBots(
+    uint32 zoneId, TeamId teamId)
+{
+    std::vector<Player*> bots;
+    std::set<ObjectGuid> seen;
+    auto consider = [&](Player* bot)
+    {
+        if (!bot || !bot->IsInWorld() || !IsPlayerBot(bot)
+            || bot->GetZoneId() != zoneId
+            || bot->GetTeamId() != teamId
+            || !seen.insert(bot->GetGUID()).second
+            || !CanSpeakInGeneralChannel(bot))
+            return;
+        bots.push_back(bot);
+    };
+
+    for (auto const& pair : sWorldSessionMgr->GetAllSessions())
+        if (pair.second)
+            consider(pair.second->GetPlayer());
+    for (Player* bot : GetChatterBots())
+        consider(bot);
+    return bots;
+}
 
 // A bot that logs in after its real player's rejoin window (120s) closed
 // would otherwise never get traits: OnAddMember does not fire for a saved
@@ -1058,70 +1113,34 @@ public:
         if (zoneName.empty())
             zoneName = "Unknown";
 
+        // Collect every bot of the zone and faction first, then take a
+        // uniform sample of _maxBotsPerZone, so neither registry order
+        // nor GUID order decides who can answer (issue #98).
         std::vector<Player*> zoneBots;
-        zoneBots.reserve(8);
-
+        std::set<ObjectGuid> seenBots;
+        auto considerBot = [&](Player* bot)
         {
-            WorldSessionMgr::SessionMap const& sessions =
-                sWorldSessionMgr->GetAllSessions();
-            for (auto const& pair : sessions)
-            {
-                WorldSession* session = pair.second;
-                if (!session)
-                    continue;
-                Player* p = session->GetPlayer();
-                if (!p || !p->IsInWorld())
-                    continue;
-                if (!IsPlayerBot(p))
-                    continue;
-                if (p->GetZoneId() != zoneId)
-                    continue;
-                if (p->GetTeamId()
-                    != player->GetTeamId())
-                    continue;
-                zoneBots.push_back(p);
-                if (zoneBots.size()
-                    >= sLLMChatterConfig
-                        ->_maxBotsPerZone)
-                    break;
-            }
-        }
+            if (!bot || !bot->IsInWorld()
+                || bot->GetZoneId() != zoneId
+                || bot->GetTeamId() != player->GetTeamId())
+                return;
+            LLMChatterBotSource::AppendUniqueBot(
+                zoneBots, seenBots, bot->GetGUID(), bot);
+        };
 
-        if (zoneBots.size()
-            < sLLMChatterConfig->_maxBotsPerZone)
+        for (auto const& pair : sWorldSessionMgr->GetAllSessions())
         {
-            auto allBots =
-                sRandomPlayerbotMgr.GetAllBots();
-            for (auto& pair : allBots)
-            {
-                Player* bot = pair.second;
-                if (!bot || !bot->IsInWorld())
-                    continue;
-                if (bot->GetZoneId() != zoneId)
-                    continue;
-                if (bot->GetTeamId()
-                    != player->GetTeamId())
-                    continue;
-
-                bool found = false;
-                for (Player* b : zoneBots)
-                {
-                    if (b->GetGUID() == bot->GetGUID())
-                    {
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found)
-                {
-                    zoneBots.push_back(bot);
-                    if (zoneBots.size()
-                        >= sLLMChatterConfig
-                            ->_maxBotsPerZone)
-                        break;
-                }
-            }
+            Player* p = pair.second
+                ? pair.second->GetPlayer() : nullptr;
+            if (p && IsPlayerBot(p))
+                considerBot(p);
         }
+        for (Player* bot : GetChatterBots())
+            considerBot(bot);
+
+        std::mt19937 sampleRng{std::random_device{}()};
+        LLMChatterBotSource::SampleBots(
+            zoneBots, sLLMChatterConfig->_maxBotsPerZone, sampleRng);
 
         zoneBots.erase(
             std::remove_if(
@@ -1171,6 +1190,11 @@ public:
             "\"bot_guids\":" + botGuids + ","
             "\"bot_names\":" + botNames +
             "}";
+        // Group facts and membership guards (issue #94) for every bot
+        // that may answer: the sample above and any recent General
+        // speaker the bridge adds. Selection above is unchanged.
+        AppendCandidateGroups(extraData,
+            CollectGeneralGuardBots(zoneId, player->GetTeamId()));
 
         extraData = EscapeString(extraData);
 
@@ -1435,6 +1459,7 @@ public:
                 std::to_string(
                     bot->GetLevel()) + ","
             + BuildBotStateJson(bot) + ","
+            + BuildGroupDeathJson(player) + ","
             "\"group_id\":" +
                 std::to_string(gId) + ","
             "\"zone_id\":" +
@@ -1488,9 +1513,6 @@ public:
 
         if (!player)
             return;
-
-        HandleAmbientPlayerUpdateZone(
-            player, newZone);
 
         // Eviction sweep + cleanup under mutex
         {

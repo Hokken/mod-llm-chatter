@@ -20,6 +20,7 @@ from chatter_shared import (
     get_class_name,
     get_gender_label,
     get_race_name,
+    race_class_note,
     shorten_chat_message,
     strip_speaker_prefix,
 )
@@ -29,6 +30,7 @@ from chatter_mode import (
     normalize_chatter_mode,
     resolve_player_personality,
 )
+from chatter_class_style import class_style
 from chatter_constants import PERSONALITY_TRAITS
 from chatter_db import mark_event
 from chatter_member_gender import party_gender_line
@@ -358,6 +360,7 @@ def assign_bot_traits(
                 db, config, bot_guid, group_id,
                 bot_name, bot_class, bot_race,
                 traits,
+                bot_gender=bot_gender,
             )
         except Exception:
             pass
@@ -557,6 +560,14 @@ def _generate_farewell(
         rp_ctx = build_race_class_context(
             bot_race, bot_class
         )
+        # The race+class pairing (Orc Warlock, Blood Elf
+        # Hunter: the Farstriders); empty when notes are off.
+        note = race_class_note(
+            bot_race, bot_class,
+            class_style(db, bot_guid, bot_class),
+        )
+        if note:
+            rp_ctx = f"{rp_ctx} {note}".strip()
         if rp_ctx:
             rp_ctx = f"\n{rp_ctx}"
 
@@ -735,6 +746,66 @@ def get_group_members(db, group_id):
         row['bot_name']
         for row in cursor.fetchall()
     ]
+
+
+def get_group_roster(db, group_id):
+    """Current group membership for role-aware prompts.
+
+    Returns {'members': [...], 'unconfirmed': [...]} or None when
+    the lookup fails. 'members' are the group_member rows, the only
+    confirmed current members: dicts with guid, name, class_id,
+    level, tracked (has a traits row) and role (the stored traits
+    role, else None). 'unconfirmed' lists the guids that have a
+    traits row but no group_member row: a pending join (the DB write
+    is async) or a departed member whose cleanup is still queued.
+    They are never promoted to members.
+    """
+    if not group_id:
+        return None
+    try:
+        cursor = db.cursor(dictionary=True)
+        cursor.execute("""
+            SELECT gm.memberGuid AS guid, c.name,
+                   c.class AS class_id, c.level,
+                   t.bot_guid AS traits_guid, t.role
+            FROM group_member gm
+            JOIN characters c
+              ON c.guid = gm.memberGuid
+            LEFT JOIN llm_group_bot_traits t
+              ON t.group_id = gm.guid
+             AND t.bot_guid = gm.memberGuid
+            WHERE gm.guid = %s
+        """, (group_id,))
+        rows = cursor.fetchall()
+        cursor.execute("""
+            SELECT t.bot_guid
+            FROM llm_group_bot_traits t
+            LEFT JOIN group_member gm
+              ON gm.guid = t.group_id
+             AND gm.memberGuid = t.bot_guid
+            WHERE t.group_id = %s
+              AND gm.memberGuid IS NULL
+        """, (group_id,))
+        unconfirmed = [
+            int(row['bot_guid']) for row in cursor.fetchall()
+        ]
+    except Exception:
+        logger.error(
+            "Group roster lookup failed", exc_info=True,
+        )
+        return None
+    members = [
+        {
+            'guid': int(row['guid']),
+            'name': row.get('name') or '',
+            'class_id': int(row.get('class_id') or 0),
+            'level': int(row.get('level') or 0),
+            'tracked': row.get('traits_guid') is not None,
+            'role': row.get('role'),
+        }
+        for row in rows
+    ]
+    return {'members': members, 'unconfirmed': unconfirmed}
 
 
 def get_group_player_name(db, group_id):

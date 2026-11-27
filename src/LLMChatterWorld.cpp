@@ -8,8 +8,10 @@
 #include "LLMChatterConfig.h"
 #include "LLMChatterScreenshot.h"
 #include "LLMChatterDelivery.h"
+#include "LLMChatterReactivity.h"
 #include "LLMChatterGuild.h"
 #include "LLMChatterGroup.h"
+#include "LLMChatterGroupAwareness.h"
 #include "LLMChatterGroupInternal.h"
 #include "LLMChatterNearby.h"
 #include "LLMChatterProximity.h"
@@ -339,6 +341,7 @@ public:
 
         _lastTriggerTime = 0;
         _lastDeliveryTime = 0;
+        _lastLetterDeliveryTime = 0;
         _lastGeneralAudienceRefreshTime = 0;
         _lastEnvironmentCheckTime = 0;
         _lastTransportCheckTime = 0;
@@ -380,6 +383,15 @@ public:
             if (sLLMChatterConfig->_proxChatterEnable)
                 ProcessPendingFightMoments();
         }
+
+        if (now - _lastLetterDeliveryTime
+            >= sLLMChatterConfig->_lettersPollSeconds * 1000)
+        {
+            _lastLetterDeliveryTime = now;
+            DeliverPendingReactivityLetters();
+        }
+
+        UpdateFreshRumorZones(now);
 
         if (now - _lastTriggerTime
             >= sLLMChatterConfig->_triggerIntervalSeconds
@@ -436,6 +448,10 @@ public:
             {
                 lastLootRollCheck = nowSec;
                 CheckGroupLootRolls();
+                // Subzone discoveries for bot memories;
+                // the explore flag is set as the player
+                // moves, so the same cadence suffices.
+                CheckGroupDiscoveries();
             }
         }
 
@@ -541,6 +557,7 @@ public:
 private:
     uint32 _lastTriggerTime = 0;
     uint32 _lastDeliveryTime = 0;
+    uint32 _lastLetterDeliveryTime = 0;
     uint32 _lastGeneralAudienceRefreshTime = 0;
     uint32 _lastEnvironmentCheckTime = 0;
     uint32 _lastTransportCheckTime = 0;
@@ -689,6 +706,9 @@ private:
                         + std::to_string(dockArea) + ","
                         "\"verified_bots\":"
                         + verifiedJson + "}";
+                    // Grouped dockside bots know their own group
+                    // (issue #94); every speaker is guarded.
+                    AppendCandidateGroups(extraData, verifiedBots);
 
                     QueueEvent(
                         "transport_arrives",
@@ -747,11 +767,8 @@ private:
         // Bucket online, idle bot members of those guilds.
         std::unordered_map<uint32,
             std::vector<Player*>> byGuild;
-        PlayerBotMap allBots =
-            sRandomPlayerbotMgr.GetAllBots();
-        for (auto const& pair : allBots)
+        for (Player* bot : GetChatterBots())
         {
-            Player* bot = pair.second;
             if (!bot || !bot->IsInWorld()
                 || !bot->IsAlive())
                 continue;
@@ -898,6 +915,8 @@ private:
                     speaker->GetZoneId())),
                 BuildAudienceListJson(
                     CollectRealGuildMembers(guildId, 10)));
+            // Group facts and guards for the speakers (issue #94).
+            AppendCandidateGroups(json, participants);
 
             std::string cooldownKey =
                 "guild_idle_"
@@ -1064,12 +1083,8 @@ private:
         uint32 zoneId, TeamId teamId)
     {
         std::vector<Player*> bots;
-        PlayerBotMap allBots =
-            sRandomPlayerbotMgr.GetAllBots();
-
-        for (auto const& pair : allBots)
+        for (Player* bot : GetChatterBots())
         {
-            Player* bot = pair.second;
             if (!bot)
                 continue;
 

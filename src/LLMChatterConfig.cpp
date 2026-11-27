@@ -631,6 +631,31 @@ void LLMChatterConfig::LoadConfig()
     _groupKillCooldown = GetChatterOption<uint32>("LLMChatter.GroupChatter.KillCooldown", 120);
     _groupDeathCooldown = GetChatterOption<uint32>("LLMChatter.GroupChatter.DeathCooldown", 30);
     _groupLootCooldown = GetChatterOption<uint32>("LLMChatter.GroupChatter.LootCooldown", 60);
+    _lettersEnable =
+        GetChatterOption<bool>(
+            "LLMChatter.Letters.Enable", true);
+    _lettersPollSeconds = std::max<uint32>(
+        1,
+        GetChatterOption<uint32>(
+            "LLMChatter.Letters.DeliveryPollSeconds", 15));
+    _rumorsEnable =
+        GetChatterOption<bool>(
+            "LLMChatter.Rumors.Enable", true);
+    _rumorsRefreshSeconds = std::max<uint32>(
+        1,
+        GetChatterOption<uint32>(
+            "LLMChatter.Rumors.RefreshSeconds", 10));
+    _memoryEnable =
+        GetChatterOption<bool>("LLMChatter.Memory.Enable", true);
+    _memoryDiscoveryEnable =
+        GetChatterOption<bool>(
+            "LLMChatter.Memory.DiscoveryEnable", true);
+    _memoryDiscoveryMinLevel =
+        GetChatterOption<uint32>(
+            "LLMChatter.Memory.DiscoveryMinLevel", 15);
+    _memoryDiscoveryRange =
+        GetChatterOption<uint32>(
+            "LLMChatter.Memory.DiscoveryRange", 100);
     _lootRollCommentEnable =
         GetChatterOption<bool>(
             "LLMChatter.GroupChatter."
@@ -1014,6 +1039,10 @@ void LLMChatterConfig::LoadConfig()
     // General-channel chatter (ambient, world events, player replies)
     _generalChannelEnable = GetChatterOption<bool>(
         "LLMChatter.GeneralChannel.Enable", true);
+
+    // Alt bots as General and Guild speakers (issue #98)
+    _altBotsEnable = GetChatterOption<bool>(
+        "LLMChatter.AltBots.Enable", true);
 
     // General chat reactions
     _useGeneralChatReact = GetChatterOption<bool>(
@@ -1499,6 +1528,11 @@ void LLMChatterConfig::LoadConfig()
         GetChatterOption<uint32>(
             "LLMChatter.ProximityChatter."
             "PlayerSayScanRadius", 40);
+    _groupAwarenessNearbyRadius = std::clamp<uint32>(
+        GetChatterOption<uint32>(
+            "LLMChatter.GroupAwareness."
+            "NearbyRadius", 60),
+        5, 200);
     _proxChatterChance =
         GetChatterOption<uint32>(
             "LLMChatter.ProximityChatter."

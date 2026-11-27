@@ -4,12 +4,17 @@ Provider APIs expose a common Chat Completions shape, but individual
 models do not accept every optional parameter.  This module keeps those
 differences out of the feature call sites and learns narrowly-scoped
 fallbacks when a provider explicitly rejects a parameter.
+
+Mirrored verbatim in mod-llm-chatter and mod-llm-guide (tools/). Change
+both copies in the same release; tests/test_shared_mirror.py enforces it.
+Keep it free of module-specific config keys and imports.
 """
 
 import logging
 from copy import deepcopy
 import re
 import threading
+from urllib.parse import urlsplit, urlunsplit
 
 
 logger = logging.getLogger(__name__)
@@ -65,11 +70,47 @@ _OPENROUTER_PARAMETER_MESSAGE = (
 _OMIT_REQUIRED_NONE_REASONING = "omit_none_reasoning_when_required"
 
 
-def _normalized_target(provider, model):
-    return (
-        str(provider or "").strip().lower(),
-        str(model or "").strip().lower(),
-    )
+def _normalized_target(provider, model, scope=None):
+    """Return the override-cache key of a provider/model target.
+
+    scope (the base URL of a generic openai_compatible server) keeps
+    corrections learned on one server from applying to another server
+    that happens to serve a model with the same ID.
+    """
+    provider = str(provider or "").strip().lower()
+    model = str(model or "").strip()
+    # A generic server's model IDs are opaque and sent verbatim, so
+    # "Tenant/Model" and "tenant/model" may be different models there.
+    if provider != "openai_compatible":
+        model = model.lower()
+    target = (provider, model)
+    scope = _normalized_scope(scope)
+    return target + (scope,) if scope else target
+
+
+def _normalized_scope(scope):
+    """Normalize a base URL: lowercase scheme and host, keep the path.
+
+    Paths (and user info) can be case-sensitive, so /TenantA and
+    /tenanta stay separate servers.
+    """
+    text = str(scope or "").strip()
+    if not text:
+        return ""
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return text.rstrip("/")
+    if not parts.scheme or not parts.netloc:
+        return text.rstrip("/")
+    userinfo, at, hostport = parts.netloc.rpartition("@")
+    return urlunsplit((
+        parts.scheme.lower(),
+        userinfo + at + hostport.lower(),
+        parts.path.rstrip("/"),
+        parts.query,
+        "",
+    ))
 
 
 def _openai_model_name(provider, model):
@@ -136,14 +177,14 @@ def model_capabilities(provider, model):
     }
 
 
-def _cached_overrides(provider, model):
-    key = _normalized_target(provider, model)
+def _cached_overrides(provider, model, scope=None):
+    key = _normalized_target(provider, model, scope)
     with _MODEL_OVERRIDES_LOCK:
         return dict(_MODEL_OVERRIDES.get(key, {}))
 
 
-def _remember_override(provider, model, name, value):
-    key = _normalized_target(provider, model)
+def _remember_override(provider, model, name, value, scope=None):
+    key = _normalized_target(provider, model, scope)
     with _MODEL_OVERRIDES_LOCK:
         _MODEL_OVERRIDES.setdefault(key, {})[name] = value
 
@@ -173,8 +214,143 @@ def _omit_openrouter_reasoning(kwargs):
         kwargs.pop("extra_body", None)
 
 
-def _apply_cached_overrides(kwargs, provider, model):
-    overrides = _cached_overrides(provider, model)
+# extra_body switches a generic openai_compatible server may reject.
+_COMPATIBLE_REASONING_FIELDS = ("reasoning", "thinking")
+
+
+def _extra_body_field(kwargs, field):
+    """Return kwargs['extra_body'][field], or None."""
+    extra = kwargs.get("extra_body")
+    return extra.get(field) if isinstance(extra, dict) else None
+
+
+def _omit_extra_body_field(kwargs, field):
+    """Drop one extra_body field, keeping the others and the caller's dict."""
+    extra = dict(kwargs.get("extra_body") or {})
+    extra.pop(field, None)
+    if extra:
+        kwargs["extra_body"] = extra
+    else:
+        kwargs.pop("extra_body", None)
+
+
+def _is_none_effort(value):
+    return str(value or "").strip().lower() == "none"
+
+
+def _is_non_reasoning_request(field, value):
+    """Return whether an extra_body option only asks for no reasoning."""
+    if not isinstance(value, dict):
+        return False
+    if field == "reasoning":
+        return str(value.get("effort", "")).strip().lower() == "none"
+    if field == "thinking":
+        return str(value.get("type", "")).strip().lower() == "disabled"
+    return False
+
+
+# Validation errors that reject an unexpected request field (FastAPI and
+# pydantic based servers answer 422 with these).
+_EXTRA_FIELD_TYPES = {"extra_forbidden", "value_error.extra"}
+_EXTRA_FIELD_MESSAGES = ("extra inputs are not permitted", "extra fields")
+# Structured codes that reject the named param, beyond _REJECTION_CODES.
+_UNKNOWN_FIELD_CODES = {"unknown_parameter", "unrecognized_parameter"}
+
+
+def _extra_body_locations(field):
+    """Validation locations of a top-level or extra_body-wrapped field."""
+    return (
+        [field], ["body", field],
+        ["extra_body", field], ["body", "extra_body", field],
+    )
+
+
+def _names_rejected_field(message, field):
+    """Return whether a normalized message rejects exactly this field.
+
+    The field must be the object of a rejection phrase ("unsupported
+    parameter: reasoning", "unexpected keyword argument 'reasoning'") or
+    its subject ("'reasoning' is not supported"). Mentioning the word
+    elsewhere ("... for this reasoning model") does not count, nor does a
+    longer identifier such as reasoning_effort.
+    """
+    name = rf"(?:extra_body_)?{re.escape(field)}(?![a-z0-9_])"
+    quote = "['\"`]?"
+    before = (
+        r"(?:unsupported|unknown|unrecognized|unexpected|invalid|"
+        r"extra|disallowed)\s+(?:request\s+)?"
+        r"(?:parameter|argument|field|key|input|property|"
+        r"keyword(?:\s+argument)?)s?(?:\s+supplied)?\s*[:=]?\s*"
+        + quote + name
+    )
+    after = (
+        r"(?<![a-z0-9_])" + quote + name + quote
+        + r"\s+(?:is\s+|are\s+)?(?:not\s+(?:supported|permitted|allowed|"
+        r"recognized)|unsupported|unrecognized|unknown|forbidden)"
+    )
+    return bool(re.search(before, message) or re.search(after, message))
+
+
+def _is_extra_body_rejection(error, field):
+    """Match a client error that rejects exactly this extra_body field.
+
+    Accepted evidence, for status 400 or 422 only:
+      - a structured param naming the field (reasoning or
+        extra_body.reasoning) with a rejection code, or with a generic
+        or missing code plus a message that names the field as rejected;
+      - a validation entry (extra_forbidden / "extra inputs are not
+        permitted") located exactly at the top-level or extra_body
+        field, never at a nested property such as messages[0].reasoning;
+      - otherwise a message that names the field as rejected.
+    Unrelated errors propagate unchanged and nothing is learned.
+    """
+    if _error_status(error) not in (400, 422):
+        return False
+    names = {field, f"extra_body_{field}"}
+    body = _error_body(error)
+    message = _normalize_parameter(str(body.get("message") or error))
+    structured_param = _normalize_parameter(body.get("param"))
+    if structured_param:
+        if structured_param not in names:
+            return False
+        code = _normalize_parameter(body.get("code"))
+        if code in _REJECTION_CODES or code in _UNKNOWN_FIELD_CODES:
+            return True
+        if code and code not in _GENERIC_REJECTION_CODES:
+            return False
+        return _names_rejected_field(message, field)
+    detail = body.get("detail")
+    if isinstance(detail, list):
+        locations = _extra_body_locations(field)
+        for entry in detail:
+            if not isinstance(entry, dict):
+                continue
+            location = [
+                _normalize_parameter(part)
+                for part in entry.get("loc") or []
+            ]
+            if location not in locations:
+                continue
+            kind = str(entry.get("type", "")).strip().lower()
+            text = str(entry.get("msg", "")).strip().lower()
+            if kind in _EXTRA_FIELD_TYPES or any(
+                marker in text for marker in _EXTRA_FIELD_MESSAGES
+            ):
+                return True
+        return False
+    return _names_rejected_field(message, field)
+
+
+def _apply_cached_overrides(kwargs, provider, model, scope=None):
+    overrides = _cached_overrides(provider, model, scope)
+    for field in _COMPATIBLE_REASONING_FIELDS:
+        value = _extra_body_field(kwargs, field)
+        if (
+            overrides.get(f"omit_extra_body_{field}")
+            and value is not None
+            and _is_non_reasoning_request(field, value)
+        ):
+            _omit_extra_body_field(kwargs, field)
     if (
         overrides.get(_OMIT_REQUIRED_NONE_REASONING)
         and _requires_all_parameters(kwargs)
@@ -184,7 +360,10 @@ def _apply_cached_overrides(kwargs, provider, model):
         _omit_openrouter_reasoning(kwargs)
     if overrides.get("omit_temperature"):
         kwargs.pop("temperature", None)
-    if overrides.get("omit_reasoning_effort"):
+    if overrides.get("omit_reasoning_effort") and (
+        provider != "openai_compatible"
+        or _is_none_effort(kwargs.get("reasoning_effort"))
+    ):
         kwargs.pop("reasoning_effort", None)
 
     token_field = overrides.get("token_field")
@@ -335,8 +514,13 @@ def _adjust_rejected_parameters(
     error,
     changed_fields,
     reasoning_token_multiplier,
+    scope=None,
 ):
     """Apply one safe correction for an explicit parameter rejection."""
+
+    def remember(name, value):
+        _remember_override(provider, model, name, value, scope=scope)
+
     # reasoning {effort: none} only asks hybrid models not to think.
     # When no endpoint accepts it together with the other required
     # parameters (e.g. a JSON schema on a non-reasoning model), sending
@@ -357,6 +541,27 @@ def _adjust_rejected_parameters(
             "together with the other required parameters"
         )
 
+    # Generic servers disagree on how to switch reasoning off; the
+    # configured extra_body form may be unknown to this one. Dropping a
+    # non-reasoning request ({effort: none} / {type: disabled}) only
+    # restores the server default. A real effort is the user's explicit
+    # choice and is never dropped silently.
+    if provider == "openai_compatible":
+        for field in _COMPATIBLE_REASONING_FIELDS:
+            value = _extra_body_field(kwargs, field)
+            if (
+                value is None
+                or f"extra_body.{field}" in changed_fields
+                or not _is_extra_body_rejection(error, field)
+            ):
+                continue
+            if not _is_non_reasoning_request(field, value):
+                return None
+            _omit_extra_body_field(kwargs, field)
+            changed_fields.add(f"extra_body.{field}")
+            remember(f"omit_extra_body_{field}", True)
+            return f"omitted unsupported {field} option"
+
     if (
         "temperature" in kwargs
         and "temperature" not in changed_fields
@@ -364,8 +569,7 @@ def _adjust_rejected_parameters(
     ):
         kwargs.pop("temperature", None)
         changed_fields.add("temperature")
-        _remember_override(
-            provider, model, "omit_temperature", True
+        remember("omit_temperature", True
         )
         return "omitted unsupported temperature"
 
@@ -374,19 +578,23 @@ def _adjust_rejected_parameters(
         and "reasoning_effort" not in changed_fields
         and _is_parameter_rejection(error, "reasoning_effort")
     ):
+        # On a generic server the effort was set explicitly through
+        # OpenAICompatible.ReasoningEffort: only "none" may be dropped.
+        if provider == "openai_compatible" and not _is_none_effort(
+            kwargs.get("reasoning_effort")
+        ):
+            return None
         rejected_effort = str(
             kwargs.pop("reasoning_effort", "")
         ).strip().lower()
         changed_fields.add("reasoning_effort")
-        _remember_override(
-            provider, model, "omit_reasoning_effort", True
+        remember("omit_reasoning_effort", True
         )
         if rejected_effort == "none":
             if "temperature" in kwargs:
                 kwargs.pop("temperature", None)
                 changed_fields.add("temperature")
-            _remember_override(
-                provider, model, "omit_temperature", True
+            remember("omit_temperature", True
             )
             token_field = (
                 "max_completion_tokens"
@@ -412,8 +620,7 @@ def _adjust_rejected_parameters(
     ):
         kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
         changed_fields.add("token_field")
-        _remember_override(
-            provider, model, "token_field",
+        remember("token_field",
             "max_completion_tokens",
         )
         return "changed max_tokens to max_completion_tokens"
@@ -427,8 +634,7 @@ def _adjust_rejected_parameters(
     ):
         kwargs["max_tokens"] = kwargs.pop("max_completion_tokens")
         changed_fields.add("token_field")
-        _remember_override(
-            provider, model, "token_field", "max_tokens"
+        remember("token_field", "max_tokens"
         )
         return "changed max_completion_tokens to max_tokens"
 
@@ -442,16 +648,37 @@ def create_chat_completion(
     model,
     request_logger=None,
     reasoning_token_multiplier=1,
+    *,
+    target_scope=None,
+    length_retry_max_tokens=None,
+    retry_empty=False,
+    on_discarded=None,
 ):
     """Call Chat Completions and learn explicit compatibility fixes.
 
     Only invalid-parameter failures are retried. Authentication,
     availability, rate-limit, timeout, and content errors propagate
     unchanged to the normal provider error handling.
+
+    target_scope: base URL of a generic openai_compatible server, so
+    learned corrections stay with that server.
+
+    Opt-in incomplete-answer retry, at most one per call:
+      length_retry_max_tokens: when the answer stops at the token limit
+        and the budget actually sent is below this cap, resend once with
+        min(budget * 2, cap).
+      retry_empty: when the answer stops normally with no tool call and
+        no text (empty, whitespace, or only reasoning wrappers), resend
+        the same request once.
+      on_discarded: called with the response that was retried, so the
+        caller can count its usage.
+    The retry starts from the corrected request, never from the caller's
+    original kwargs. Callers decide what an answer that is still
+    incomplete means.
     """
     active_logger = request_logger or logger
     kwargs = dict(request_kwargs)
-    _apply_cached_overrides(kwargs, provider, model)
+    _apply_cached_overrides(kwargs, provider, model, target_scope)
     try:
         reasoning_token_multiplier = float(
             reasoning_token_multiplier
@@ -461,11 +688,42 @@ def create_chat_completion(
     reasoning_token_multiplier = max(
         1.0, min(reasoning_token_multiplier, 8.0)
     )
+
+    response = _send_with_corrections(
+        operation, kwargs, provider, model, active_logger,
+        reasoning_token_multiplier, target_scope,
+    )
+    retry_kwargs, reason = _incomplete_answer_retry(
+        response, kwargs, length_retry_max_tokens, retry_empty,
+    )
+    if retry_kwargs is None:
+        return response
+    if on_discarded is not None:
+        on_discarded(response)
+    active_logger.warning(
+        "Retrying %s/%s once after an incomplete answer: %s",
+        provider,
+        model,
+        reason,
+    )
+    return _send_with_corrections(
+        operation, retry_kwargs, provider, model, active_logger,
+        reasoning_token_multiplier, target_scope,
+    )
+
+
+# One attempt per correctable field, plus the original request.
+_CORRECTION_ATTEMPTS = 7
+
+
+def _send_with_corrections(
+    operation, kwargs, provider, model, active_logger,
+    reasoning_token_multiplier, scope,
+):
+    """Send kwargs, correcting explicitly rejected parameters in place."""
     changed_fields = set()
     last_error = None
-
-    # One attempt per correctable field, plus the original request.
-    for _ in range(5):
+    for _ in range(_CORRECTION_ATTEMPTS):
         try:
             response = operation(**kwargs)
         except Exception as error:
@@ -477,10 +735,14 @@ def create_chat_completion(
                 error,
                 changed_fields,
                 reasoning_token_multiplier,
+                scope=scope,
             )
             if not adjustment:
                 _warn_openrouter_reasoning_routing(
                     kwargs, provider, model, error, active_logger,
+                )
+                _warn_compatible_reasoning_rejection(
+                    kwargs, provider, model, error, active_logger, scope,
                 )
                 raise
             active_logger.warning(
@@ -497,6 +759,83 @@ def create_chat_completion(
             )
         return response
     raise last_error
+
+
+def _response_text(message):
+    """Return the text of a chat message: str, text parts, or None."""
+    content = getattr(message, "content", None)
+    if isinstance(content, list):
+        parts = [
+            part.get("text") if isinstance(part, dict)
+            else getattr(part, "text", None)
+            for part in content
+        ]
+        return "".join(part for part in parts if part)
+    return content if isinstance(content, str) else None
+
+
+def _incomplete_answer_retry(response, kwargs, length_cap, retry_empty):
+    """Return (kwargs for one retry, reason), or (None, None)."""
+    choices = getattr(response, "choices", None) or []
+    if not choices:
+        return None, None
+    choice = choices[0]
+    finish_reason = getattr(choice, "finish_reason", None)
+    if finish_reason == "length":
+        try:
+            cap = int(length_cap or 0)
+        except (TypeError, ValueError):
+            cap = 0
+        token_field = (
+            "max_completion_tokens" if "max_completion_tokens" in kwargs
+            else "max_tokens" if "max_tokens" in kwargs
+            else None
+        )
+        budget = kwargs.get(token_field) if token_field else None
+        if cap <= 0 or not isinstance(budget, int) or budget >= cap:
+            return None, None
+        retry = dict(kwargs)
+        retry[token_field] = min(budget * 2, cap)
+        return retry, (
+            f"stopped at the {budget}-token limit; "
+            f"retrying with {retry[token_field]}"
+        )
+    if retry_empty and finish_reason == "stop":
+        message = getattr(choice, "message", None)
+        if getattr(message, "tool_calls", None):
+            return None, None
+        if strip_reasoning_wrappers(_response_text(message)) is None:
+            return dict(kwargs), "no answer text"
+    return None, None
+
+
+_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+_THINK_OPEN = re.compile(r"<think>", re.IGNORECASE)
+_THINK_CLOSE = re.compile(r"</think>", re.IGNORECASE)
+
+
+def strip_reasoning_wrappers(text):
+    """Remove leading provider reasoning wrappers from answer text.
+
+    Strips every consecutive leading <think>...</think> block and a
+    stray leading </think>. Returns None when no answer remains: empty
+    text, only wrappers, or an unclosed leading <think> whose reasoning
+    never ended. Text that does not start with a wrapper is only
+    trimmed.
+    """
+    if text is None:
+        return None
+    rest = str(text)
+    while True:
+        rest = rest.lstrip()
+        match = _THINK_BLOCK.match(rest) or _THINK_CLOSE.match(rest)
+        if not match:
+            break
+        rest = rest[match.end():]
+    if _THINK_OPEN.match(rest):
+        return None
+    rest = rest.strip()
+    return rest or None
 
 
 def _warn_openrouter_reasoning_routing(
@@ -521,10 +860,48 @@ def _warn_openrouter_reasoning_routing(
         "OpenRouter has no endpoint for %s that accepts reasoning effort "
         "%r together with the other required parameters (such as the "
         "structured-output JSON schema). Choose a model that supports "
-        "both, or clear LLMChatter.OpenRouter.ReasoningEffort.",
+        "both, or clear the module's OpenRouter.ReasoningEffort setting.",
         model,
         effort,
     )
+
+
+def _warn_compatible_reasoning_rejection(
+    kwargs, provider, model, error, active_logger, scope=None,
+):
+    """Explain, once per target, why a real effort is not dropped."""
+    if provider != "openai_compatible":
+        return
+    rejected = [
+        (field, _extra_body_field(kwargs, field))
+        for field in _COMPATIBLE_REASONING_FIELDS
+        if _is_extra_body_rejection(error, field)
+    ]
+    if _is_parameter_rejection(error, "reasoning_effort"):
+        rejected.append(("reasoning_effort", kwargs.get("reasoning_effort")))
+    for field, value in rejected:
+        if (
+            value is None
+            or (field == "reasoning_effort" and _is_none_effort(value))
+            or (field != "reasoning_effort"
+                and _is_non_reasoning_request(field, value))
+            or _cached_overrides(provider, model, scope).get(
+                f"warned_reasoning_{field}"
+            )
+        ):
+            continue
+        _remember_override(
+            provider, model, f"warned_reasoning_{field}", True, scope,
+        )
+        active_logger.warning(
+            "The OpenAI-compatible server rejected the %s option %r for "
+            "%s. It is kept because a real reasoning effort was "
+            "requested; change OpenAICompatible.ReasoningEffort or "
+            "OpenAICompatible.ReasoningFormat.",
+            field,
+            value,
+            model,
+        )
 
 
 def create_anthropic_message(

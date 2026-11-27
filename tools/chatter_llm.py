@@ -14,16 +14,30 @@ from chatter_constants import (
     DEFAULT_GOOGLE_MODEL,
     DEFAULT_OPENAI_MODEL,
     DEFAULT_OPENROUTER_MODEL,
-    GOOGLE_OPENAI_BASE_URL,
-    OPENROUTER_BASE_URL,
 )
 from llm_compat import (
-    build_chat_options,
     create_anthropic_message,
     create_chat_completion,
-    needs_reasoning_token_multiplier,
     structured_rejection_category,
     with_response_schema,
+)
+# Request building shared verbatim with mod-llm-guide. Names other
+# chatter files import from here stay importable from chatter_llm.
+from llm_providers import (  # noqa: F401
+    GOOGLE_OPENAI_BASE_URL,
+    OPENROUTER_BASE_URL,
+    anthropic_request_options,
+    build_compatible_chat_request,
+    compatible_reasoning_effort,
+    compatible_reasoning_token_multiplier,
+    extract_anthropic_text,
+    extract_chat_text,
+    describe_openai_compatible_reasoning,
+    openai_compatible_client_kwargs,
+    openai_compatible_target_error,
+    openai_compatible_target_scope,
+    openrouter_headers,
+    resolve_model,
 )
 from chatter_structured import (
     StructuredDependencyError, StructuredOutputError, schema_for,
@@ -194,7 +208,7 @@ def read_structured_response(response, provider, contract, diagnostics):
 
 def structured_completion(operation, kwargs, provider, model, contract,
                           diagnostics, active_logger=None,
-                          reasoning_token_multiplier=1):
+                          reasoning_token_multiplier=1, target_scope=None):
     """Shared text/vision transport, preserving existing bounded retries."""
     schema_id, schema = schema_for(contract)
     diagnostics['schema_id'] = schema_id
@@ -216,6 +230,7 @@ def structured_completion(operation, kwargs, provider, model, contract,
             observed_operation, request, provider, model,
             active_logger or logger,
             reasoning_token_multiplier=reasoning_token_multiplier,
+            target_scope=target_scope,
         )
     return read_structured_response(response, provider, contract, diagnostics)
 
@@ -248,18 +263,6 @@ def _build_chat_messages(sys_msg, user_content):
     return messages
 
 
-def _anthropic_thinking(config):
-    """Return the configured Anthropic thinking option, or None."""
-    value = str(config.get(
-        'LLMChatter.Anthropic.Thinking', ''
-    )).strip().lower()
-    if value in ('disabled', 'off', 'none', '0'):
-        return {'type': 'disabled'}
-    if value == 'adaptive':
-        return {'type': 'adaptive'}
-    return None
-
-
 def build_anthropic_request(
     model, config, max_tokens, user_content, sys_msg=None,
     temperature=None,
@@ -270,135 +273,21 @@ def build_anthropic_request(
     and output-budget multiplier apply uniformly. Pass the result to
     llm_compat.create_anthropic_message for rejection recovery.
     """
-    extra_body = {}
-    if temperature is not None:
-        extra_body["temperature"] = temperature
-    thinking = _anthropic_thinking(config)
-    if thinking:
-        extra_body["thinking"] = thinking
+    options = anthropic_request_options(
+        model, config, max_tokens, temperature=temperature,
+    )
     kwargs = {
         "model": model,
-        "max_tokens": _effective_max_tokens(
-            'anthropic', model, config, max_tokens
-        ),
+        "max_tokens": options["max_tokens"],
         "messages": [{
             "role": "user",
             "content": user_content,
         }],
-        "extra_body": extra_body,
+        "extra_body": options["extra_body"],
     }
     if sys_msg:
         kwargs["system"] = sys_msg
     return kwargs
-
-
-def _openrouter_headers(config):
-    """Build optional OpenRouter app-attribution headers."""
-    headers = {}
-    referer = str(config.get(
-        'LLMChatter.OpenRouter.HttpReferer', ''
-    )).strip()
-    title = str(config.get(
-        'LLMChatter.OpenRouter.Title', ''
-    )).strip()
-    if referer:
-        headers['HTTP-Referer'] = referer
-    if title:
-        headers['X-OpenRouter-Title'] = title
-    return headers or None
-
-
-def _openrouter_reasoning_effort(config):
-    """Return the configured OpenRouter reasoning effort."""
-    effort = str(config.get(
-        'LLMChatter.OpenRouter.ReasoningEffort', ''
-    )).strip()
-    return effort or None
-
-
-def _openrouter_reasoning_enabled(config):
-    """Return whether OpenRouter reasoning needs extra output budget."""
-    effort = _openrouter_reasoning_effort(config)
-    return bool(effort) and effort.lower() != 'none'
-
-
-def compatible_reasoning_effort(provider, config):
-    """Return the effort that can affect parameter compatibility."""
-    if provider == 'openai':
-        return config.get(
-            'LLMChatter.OpenAI.ReasoningEffort', ''
-        )
-    if provider == 'openrouter':
-        return _openrouter_reasoning_effort(config)
-    return None
-
-
-def compatible_reasoning_token_multiplier(provider, config):
-    """Return the retry budget multiplier for direct OpenAI."""
-    if provider != 'openai':
-        return 1.0
-    try:
-        multiplier = float(config.get(
-            'LLMChatter.OpenAI.MaxTokensMultiplier', 4
-        ))
-    except (TypeError, ValueError):
-        multiplier = 4.0
-    return max(1.0, min(multiplier, 8.0))
-
-
-def _apply_openrouter_options(kwargs, config):
-    """Attach opt-in OpenRouter reasoning request options."""
-    effort = _openrouter_reasoning_effort(config)
-    if not effort:
-        return
-
-    # Unlike Google, "none" is sent explicitly so hybrid models are
-    # forced into their non-reasoning mode instead of using defaults.
-    # Normalize only the "none" sentinel; other values keep their
-    # configured case since supported effort spellings vary by model.
-    if effort.lower() == 'none':
-        effort = 'none'
-    reasoning = {'effort': effort}
-    if str(config.get(
-        'LLMChatter.OpenRouter.ReasoningExclude', '0'
-    )).strip() == '1':
-        reasoning['exclude'] = True
-    kwargs['extra_body'] = {'reasoning': reasoning}
-
-
-def openai_compatible_client_kwargs(config):
-    """Build OpenAI client kwargs for a generic compatible server.
-
-    Only the base URL and key are sent: no vendor headers or options.
-    Local servers often need no key, but the SDK rejects an empty one.
-    """
-    base_url = str(config.get(
-        'LLMChatter.OpenAICompatible.BaseUrl', ''
-    )).strip()
-    api_key = str(config.get(
-        'LLMChatter.OpenAICompatible.ApiKey', ''
-    )).strip()
-    return {
-        'base_url': base_url,
-        'api_key': api_key or 'not-needed',
-    }
-
-
-def openai_compatible_target_error(
-    config, model_key='LLMChatter.Model'
-):
-    """Return why an openai_compatible target is unusable, or None.
-
-    There are no defaults, so the base URL and the model under
-    model_key must both be set.
-    """
-    if not str(config.get(
-        'LLMChatter.OpenAICompatible.BaseUrl', ''
-    )).strip():
-        return "LLMChatter.OpenAICompatible.BaseUrl is empty"
-    if not str(config.get(model_key, '')).strip():
-        return f"{model_key} is empty"
-    return None
 
 
 def _ollama_user_msg(user_msg, config):
@@ -413,201 +302,6 @@ def _ollama_user_msg(user_msg, config):
     if disable_thinking:
         return "/no_think " + user_msg
     return user_msg
-
-
-def _google_reasoning_effort(config):
-    """Return Gemini OpenAI-compatible reasoning effort."""
-    if _google_thinking_config(config):
-        return None
-    effort = str(config.get(
-        'LLMChatter.Google.ReasoningEffort', 'minimal'
-    )).strip().lower()
-    if not effort or effort in ('0', 'none', 'off', 'disabled'):
-        return None
-    return effort
-
-
-def _google_thinking_config(config):
-    """Return Gemini thinking_config for OpenAI compatibility."""
-    raw_budget = str(config.get(
-        'LLMChatter.Google.ThinkingBudget', ''
-    )).strip()
-    if not raw_budget:
-        return None
-    try:
-        return {'thinking_budget': int(raw_budget)}
-    except (TypeError, ValueError):
-        logger.warning(
-            "Invalid LLMChatter.Google.ThinkingBudget=%r",
-            raw_budget,
-        )
-        return None
-
-
-def _apply_google_options(kwargs, config):
-    """Attach Gemini-specific OpenAI compatibility options."""
-    thinking_config = _google_thinking_config(config)
-    if thinking_config:
-        kwargs['extra_body'] = {
-            'extra_body': {
-                'google': {
-                    'thinking_config': thinking_config,
-                },
-            },
-        }
-        return
-
-    effort = _google_reasoning_effort(config)
-    if effort:
-        kwargs['reasoning_effort'] = effort
-
-
-def _effective_max_tokens(
-    provider, model, config, max_tokens
-):
-    """Adjust provider-specific output budget."""
-    if provider == 'google':
-        config_key = 'LLMChatter.Google.MaxTokensMultiplier'
-        default_multiplier = 2
-    elif provider == 'anthropic':
-        config_key = 'LLMChatter.Anthropic.MaxTokensMultiplier'
-        default_multiplier = 1
-    elif (
-        provider == 'openai'
-        and needs_reasoning_token_multiplier(
-            provider,
-            model,
-            compatible_reasoning_effort(provider, config),
-        )
-    ):
-        return int(
-            max_tokens
-            * compatible_reasoning_token_multiplier(provider, config)
-        )
-    elif (
-        provider == 'openrouter'
-        and _openrouter_reasoning_enabled(config)
-    ):
-        config_key = (
-            'LLMChatter.OpenRouter.MaxTokensMultiplier'
-        )
-        default_multiplier = 1
-    else:
-        return max_tokens
-
-    try:
-        multiplier = float(config.get(
-            config_key, default_multiplier
-        ))
-    except (TypeError, ValueError):
-        multiplier = float(default_multiplier)
-    multiplier = max(1.0, min(multiplier, 8.0))
-    return int(max_tokens * multiplier)
-
-
-def build_compatible_chat_request(
-    provider,
-    model,
-    messages,
-    config,
-    max_tokens,
-    temperature=None,
-):
-    """Build the production request shape for a compatible provider."""
-    kwargs = {
-        'model': model,
-        'messages': messages,
-    }
-    kwargs.update(build_chat_options(
-        provider,
-        model,
-        _effective_max_tokens(
-            provider, model, config, max_tokens
-        ),
-        temperature=temperature,
-        reasoning_effort=compatible_reasoning_effort(
-            provider, config
-        ),
-    ))
-    if provider == 'google':
-        _apply_google_options(kwargs, config)
-    elif provider == 'openrouter':
-        _apply_openrouter_options(kwargs, config)
-    elif (
-        provider == 'ollama'
-        and str(config.get(
-            'LLMChatter.Ollama.DisableThinking', '1'
-        )).strip() == '1'
-    ):
-        kwargs['reasoning_effort'] = 'none'
-    return kwargs
-
-
-def extract_anthropic_text(response):
-    """Join an Anthropic response's text blocks, skipping thinking."""
-    blocks = getattr(response, 'content', None) or []
-    return ''.join(
-        block.text for block in blocks
-        if getattr(block, 'type', 'text') == 'text'
-        and isinstance(getattr(block, 'text', None), str)
-    ).strip()
-
-
-def _extract_chat_content(response, label=''):
-    """Extract text from an OpenAI-compatible chat response."""
-    choice = response.choices[0]
-    message = choice.message
-    content = getattr(message, 'content', None)
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts = []
-        for part in content:
-            if isinstance(part, dict):
-                text = part.get('text')
-            else:
-                text = getattr(part, 'text', None)
-            if text:
-                parts.append(text)
-        if parts:
-            return ''.join(parts).strip()
-
-    finish_reason = getattr(choice, 'finish_reason', None)
-    tool_calls = getattr(message, 'tool_calls', None)
-    logger.warning(
-        "LLM returned no text content (%s): "
-        "finish_reason=%s tool_calls=%s",
-        label, finish_reason, bool(tool_calls),
-    )
-    return None
-
-
-def resolve_model(model_name: str, provider: str = None) -> str:
-    """Resolve friendly model aliases to provider model IDs.
-
-    openai_compatible IDs belong to the user's server and are kept
-    verbatim, so a local model named "haiku" is not remapped.
-    """
-    normalized = (model_name or '').strip()
-    if provider == 'openai_compatible':
-        return normalized
-    aliases = {
-        'haiku': DEFAULT_ANTHROPIC_MODEL,
-        'gpt4o-mini': DEFAULT_OPENAI_MODEL,
-        'gpt-4o-mini': DEFAULT_OPENAI_MODEL,
-        'openrouter-auto': 'openrouter/auto',
-        'google-2.5-flash': 'gemini-2.5-flash',
-        'google2.5-flash': 'gemini-2.5-flash',
-        'gemini-2.5-flash': 'gemini-2.5-flash',
-        'google-3.1-flash-lite': 'gemini-3.1-flash-lite',
-        'google3.1-flash-lite': 'gemini-3.1-flash-lite',
-        'gemini-3.1-flash-lite': 'gemini-3.1-flash-lite',
-        'google-3-flash': 'gemini-3-flash-preview',
-        'google3-flash': 'gemini-3-flash-preview',
-        'gemini-3-flash': 'gemini-3-flash-preview',
-        'gemini-3-flash-preview': 'gemini-3-flash-preview',
-    }
-    return aliases.get(normalized.lower(), normalized)
 
 
 _main_client = None
@@ -676,7 +370,7 @@ def get_llm_client(config):
                     OPENROUTER_BASE_URL,
                 ),
             }
-            headers = _openrouter_headers(config)
+            headers = openrouter_headers(config)
             if headers:
                 kwargs['default_headers'] = headers
             _main_client = openai.OpenAI(**kwargs)
@@ -744,17 +438,21 @@ def _call_target(client, prompt, config, provider, model, max_tokens,
             )
             operation = client.messages.create
         multiplier = compatible_reasoning_token_multiplier(provider, config)
+        # Main and independent QuickAnalyze openai_compatible targets
+        # both use OpenAICompatible.BaseUrl; learned corrections stay
+        # with that server.
+        scope = openai_compatible_target_scope(provider, config)
         if enabled and contract:
             result = structured_completion(
                 operation, kwargs, provider, model, contract, diagnostics,
-                reasoning_token_multiplier=multiplier,
+                reasoning_token_multiplier=multiplier, target_scope=scope,
             )
         elif compatible:
             response = create_chat_completion(
                 operation, kwargs, provider, model, logger,
-                reasoning_token_multiplier=multiplier,
+                reasoning_token_multiplier=multiplier, target_scope=scope,
             )
-            result = _extract_chat_content(response, label)
+            result = extract_chat_text(response, label)
         else:
             response = create_anthropic_message(
                 operation, kwargs, model, logger,
@@ -970,7 +668,7 @@ def _get_quick_analyze_client(config):
                     OPENROUTER_BASE_URL,
                 ),
             }
-            headers = _openrouter_headers(config)
+            headers = openrouter_headers(config)
             if headers:
                 kwargs['default_headers'] = headers
             _quick_analyze_client = openai.OpenAI(**kwargs)

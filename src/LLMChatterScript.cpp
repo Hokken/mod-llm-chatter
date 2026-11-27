@@ -3,14 +3,17 @@
  */
 
 #include "LLMChatterAB.h"
+#include "LLMChatterAmbient.h"
 #include "LLMChatterBG.h"
 #include "LLMChatterGuild.h"
 #include "LLMChatterGuildPvP.h"
 #include "LLMChatterGuildWorld.h"
 #include "LLMChatterGroup.h"
 #include "LLMChatterLoot.h"
+#include "LLMChatterOnlineState.h"
 #include "LLMChatterProximityFight.h"
 #include "LLMChatterRaid.h"
+#include "LLMChatterReactivity.h"
 #include "LLMChatterReplyHold.h"
 #include "LLMChatterShared.h"
 #include "LLMChatterVoice.h"
@@ -34,4 +37,7 @@ void AddLLMChatterScripts()
     AddLLMChatterCommandScripts();
     AddLLMChatterReplyHoldScripts();
     AddLLMChatterVoiceScripts();
+    AddLLMChatterAmbientScripts();
+    AddLLMChatterReactivityScripts();
+    AddLLMChatterOnlineStateScripts();
 }

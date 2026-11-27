@@ -71,6 +71,7 @@ from chatter_shared import (
 )
 from chatter_guild_profile import get_character_guild_name
 from chatter_member_gender import attach_bot_genders
+from chatter_party_presence import note_group_event
 from chatter_events import (
     cleanup_expired_events,
     reset_stuck_processing_events,
@@ -102,6 +103,11 @@ from chatter_llm import (
     reset_structured_diagnostics, resolve_model, check_structured_dependencies,
     openai_compatible_client_kwargs, openai_compatible_target_error,
 )
+from chatter_letters import (
+    letters_enabled,
+    process_reactivity,
+    rumors_enabled,
+)
 from chatter_structured import structured_output_enabled
 
 # Configure logging
@@ -112,10 +118,11 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Suppress noisy HTTP request logging from OpenAI/httpx
-# (fires on every Ollama API call)
-logging.getLogger("httpx").setLevel(logging.WARNING)
-logging.getLogger("openai").setLevel(logging.WARNING)
+# Suppress the SDKs' per-request HTTP logging (it fires on every call and
+# can include a gateway URL). httpx2 and anthropic cover the Anthropic 1.x
+# SDK; warnings and errors still log. mod-llm-guide does the same.
+for _sdk_logger in ("httpx", "httpx2", "openai", "anthropic"):
+    logging.getLogger(_sdk_logger).setLevel(logging.WARNING)
 
 
 # =============================================================================
@@ -1129,6 +1136,22 @@ def process_single_event(event, client, config):
                         " no _group_id — orphan"
                         " guard skipped",
                         event_type,
+                    )
+            # Group awareness (issue #94): remember the
+            # facts of quest / dungeon / boss / zone events
+            # once the orphan guard passed and
+            # before the handler runs, so grouped bots know
+            # them when they speak outside party chat.
+            if event_type.startswith('bot_group_'):
+                try:
+                    _extra = event.get('extra_data')
+                    if isinstance(_extra, (str, bytes)):
+                        _extra = json.loads(_extra)
+                    note_group_event(db, event, _extra, config)
+                except Exception:
+                    logger.error(
+                        "group awareness feed failed",
+                        exc_info=True,
                     )
             # Log location context for group events
             if (event_type.startswith('bot_group_')
@@ -2292,7 +2315,11 @@ def main():
                     '.SessionMinutes', 3
                 ))
                 activate_orphaned_memories(
-                    db, session_min
+                    db, session_min,
+                    int(config.get(
+                        'LLMChatter.Memory'
+                        '.MaxPerBotPlayer', 30
+                    )),
                 )
                 rehydrate_active_sessions(db)
         except Exception:
@@ -2320,6 +2347,10 @@ def main():
     last_cache_refill = 0
     cache_refill_interval = 30  # every 30 seconds
     last_question_check = 0
+    last_reactivity = 0
+    reactivity_interval = max(1, int(config.get(
+        'LLMChatter.Letters.PollSeconds', 30
+    )))
     question_check_interval = int(config.get(
         'LLMChatter.GroupChatter.'
         'BotQuestionCheckInterval',
@@ -2344,6 +2375,7 @@ def main():
     bot_question_future = None
     legacy_future = None
     tone_regen_future = None
+    reactivity_future = None
     guild_profile_future = None
     last_guild_profile_scan = 0
     # Track online→offline transition for full wipe
@@ -2425,6 +2457,14 @@ def main():
                 )
                 legacy_future = None
             if (
+                reactivity_future
+                and reactivity_future.done()
+            ):
+                _harvest_future(
+                    reactivity_future, "reactivity",
+                )
+                reactivity_future = None
+            if (
                 tone_regen_future
                 and tone_regen_future.done()
             ):
@@ -2492,6 +2532,27 @@ def main():
                     # player went offline (runs
                     # regardless of UseEventSystem)
                     cleanup_stale_groups(db)
+                    # Settle the memories of sessions
+                    # that ended without a farewell
+                    # (logout, crash), not only at the
+                    # next bridge start.
+                    if int(config.get(
+                        'LLMChatter.Memory.Enable', 1
+                    )):
+                        from chatter_memory import (
+                            activate_orphaned_memories,
+                        )
+                        activate_orphaned_memories(
+                            db,
+                            int(config.get(
+                                'LLMChatter.Memory'
+                                '.SessionMinutes', 3
+                            )),
+                            int(config.get(
+                                'LLMChatter.Memory'
+                                '.MaxPerBotPlayer', 30
+                            )),
+                        )
                     # Race names the worldserver
                     # wrote at its last startup
                     load_race_names(db)
@@ -2663,6 +2724,28 @@ def main():
                             _run_in_worker,
                             "bot-question",
                             check_bot_questions,
+                            client, config
+                        )
+                    )
+
+                # Letters and rumors -> worker pool. Deeds and
+                # due letters do not wait for anyone to be online.
+                if (
+                    (
+                        letters_enabled(config)
+                        or rumors_enabled(config)
+                    )
+                    and not reactivity_future
+                    and current_time
+                    - last_reactivity
+                    >= reactivity_interval
+                ):
+                    last_reactivity = current_time
+                    reactivity_future = (
+                        executor.submit(
+                            _run_in_worker,
+                            "reactivity",
+                            process_reactivity,
                             client, config
                         )
                     )

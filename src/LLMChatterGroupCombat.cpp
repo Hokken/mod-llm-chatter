@@ -1310,11 +1310,11 @@ bool HandleGroupPlayerBeforeQuestCompleteImpl(
         "\"quest_details\":\"" +
             ChatterJsonEscape(
                 NormalizeChatTextForDb(
-                    GetLocalizedQuestDetails(quest), 200)) + "\","
+                    GetLocalizedQuestDetails(quest), 600)) + "\","
         "\"quest_objectives\":\"" +
             ChatterJsonEscape(
                 NormalizeChatTextForDb(
-                    GetLocalizedQuestObjectives(quest), 150)) + "\","
+                    GetLocalizedQuestObjectives(quest), 300)) + "\","
         "\"group_id\":" +
             std::to_string(groupId) +
         "}";
@@ -1429,11 +1429,11 @@ void HandleGroupPlayerCompleteQuestImpl(
         "\"quest_details\":\"" +
             ChatterJsonEscape(
                 NormalizeChatTextForDb(
-                    GetLocalizedQuestDetails(quest), 200)) + "\","
+                    GetLocalizedQuestDetails(quest), 600)) + "\","
         "\"quest_objectives\":\"" +
             ChatterJsonEscape(
                 NormalizeChatTextForDb(
-                    GetLocalizedQuestObjectives(quest), 150)) + "\","
+                    GetLocalizedQuestObjectives(quest), 300)) + "\","
         "\"group_id\":" +
             std::to_string(groupId) +
         "}";
@@ -2742,6 +2742,7 @@ void HandleGroupPlayerUpdateZoneImpl(
     std::string extraData = "{"
         + BuildBotIdentityFields(player) + ","
         + BuildBotStateJson(player) + ","
+        + BuildGroupDeathJson(player) + ","
         "\"group_id\":" +
             std::to_string(groupId) + ","
         "\"zone_id\":" +

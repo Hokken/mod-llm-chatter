@@ -13,6 +13,12 @@ from chatter_constants import (
     PROXIMITY_PLAYER_WEATHER_TOPICS,
     REACTION_TONES,
 )
+from chatter_reactive_rumors import (
+    RumorTopic,
+    pick_rumor,
+    record_voicing,
+    rumor_prompt_lines,
+)
 from chatter_proximity_pacing import proximity_line_delays
 from chatter_db import insert_chat_message
 from chatter_llm import call_llm
@@ -45,6 +51,10 @@ from chatter_shared import (
     strip_conversation_actions,
 )
 from chatter_player_context import player_character_lines
+from chatter_party_presence import (
+    build_presence_lines,
+    tag_companions,
+)
 from chatter_member_gender import (
     format_gender_line,
     get_character_genders,
@@ -337,6 +347,18 @@ def _same_guild_lines(
         if note:
             lines.append(note)
     return lines
+
+
+def _party_presence_lines(
+    db, extra: Dict, speakers: List[Dict],
+    config: Optional[Dict],
+) -> List[str]:
+    """Each grouped speaker's knowledge of its own group (issue
+    #94); empty when no speaker is grouped."""
+    return build_presence_lines(
+        db, speakers, config, 'open /say',
+        player_name=str(extra.get('player_name') or ''),
+    )
 
 
 def _apply_speaker_action_policy(
@@ -653,6 +675,7 @@ def _location_lines(
     speakers: List[Dict],
     db=None,
     place_topic: bool = False,
+    include_player: bool = True,
 ) -> List[str]:
     # The place description is world lore, so it goes to scenes with
     # an in-world speaker: any NPC, or playerbots in roleplay mode. It
@@ -671,7 +694,11 @@ def _location_lines(
         lines.extend(screenshot_context_lines(observation))
     else:
         lines.extend(_environment_lines(db, extra, context['is_instance']))
-    if any(speaker.get('is_npc') for speaker in speakers):
+    if not include_player:
+        # An NPC-only scene: the player is a passer-by they never
+        # speak to, so they get no description to talk about.
+        pass
+    elif any(speaker.get('is_npc') for speaker in speakers):
         # NPC voice rules: the neutral in-world description, never
         # "the player".
         _extend_new(lines, player_character_lines(
@@ -1034,12 +1061,15 @@ def _single_prompt(
             guild_name=info.get('guild_name', ''),
         )]
     lines.extend(_same_guild_lines(db, extra, [speaker]))
+    lines.extend(_party_presence_lines(db, extra, [speaker], config))
     brief_casual = bool(extra.get('brief_casual'))
     lines.extend([
         (
             "Message must use 2-8 words and no more than 50 "
             "characters."
             if brief_casual
+            else "Message must be 12-25 words, natural and local."
+            if isinstance(topic, RumorTopic)
             else "Message must be 8-15 words, natural, local, "
             "and low-stakes."
         ),
@@ -1084,7 +1114,9 @@ def _single_prompt(
                 f"Speaker background: "
                 f"{speaker_backstory}"
             )
-    if not isinstance(extra.get('screenshot_observation'), dict):
+    if isinstance(topic, RumorTopic):
+        lines.extend(rumor_prompt_lines(topic, player_name))
+    elif not isinstance(extra.get('screenshot_observation'), dict):
         lines.append(f"Topic seed: {topic}")
 
     if player_message:
@@ -1105,7 +1137,8 @@ def _single_prompt(
     if player_addressed:
         addressable.insert(0, player_name)
     if addressable:
-        names = ", ".join(addressable[:5])
+        names = ", ".join(tag_companions(
+            addressable[:5], [speaker], config))
         if str(speaker.get('disposition') or '').lower() == 'hostile':
             # To a hostile NPC these are intruders, not friends:
             # never let a friendly topic seed turn them into
@@ -1139,6 +1172,7 @@ def _single_prompt(
 def _conversation_prompt(
     db, extra: Dict, participants: List[Dict],
     config: Optional[Dict] = None,
+    rumor: Optional[RumorTopic] = None,
 ) -> PromptParts:
     mode = get_chatter_mode(config or {})
     has_playerbot = any(
@@ -1166,6 +1200,8 @@ def _conversation_prompt(
             + "; playerbot angle: "
             + _pick_topic(PROXIMITY_PLAYER_CHAT_TOPICS, extra)
         )
+    if rumor is not None:
+        topic = None
     max_lines = max(
         2, min(
             int(extra.get('max_lines', 3) or 3),
@@ -1227,6 +1263,18 @@ def _conversation_prompt(
     player_addressed = bool(
         extra.get('player_addressed', False)
     )
+    # An addressed rumor is spoken to the player: it lifts the
+    # NPC-only rule for this scene instead of contradicting it.
+    rumor_addressed = bool(rumor is not None and rumor.addressed)
+    if not has_playerbot:
+        # NPCs talking among themselves: no line goes to the player or
+        # the bots with them. Only nearby NPCs stay addressable; a
+        # payload without nearby_npc_names offers nobody.
+        if not rumor_addressed:
+            player_addressed = False
+        npc_names = extra.get('nearby_npc_names')
+        npc_names = set(npc_names) if isinstance(npc_names, list) else set()
+        nearby_names = [n for n in nearby_names if n in npc_names]
 
     lines = [
         "You write short World of Warcraft ambient "
@@ -1238,15 +1286,30 @@ def _conversation_prompt(
         "Keep the exchange brief.",
         "",
         *([f"Topic seed: {topic}"] if topic is not None else []),
+        *(
+            rumor_prompt_lines(
+                rumor, extra.get('player_name', 'the player')
+            ) if rumor is not None else []
+        ),
         f"Write EXACTLY {max_lines} messages.",
         "Speakers may address each other by name.",
     ]
     lines.extend(_same_guild_lines(
         db, extra, participants, third_person=True
     ))
+    lines.extend(_party_presence_lines(db, extra, participants, config))
     lines.extend(_location_lines(
         extra, mode, participants, db=db, place_topic=place_topic,
+        include_player=has_playerbot,
     ))
+    if not has_playerbot and not rumor_addressed:
+        lines.append(
+            "The speakers talk only among themselves"
+            + (" (or to the nearby people named below)"
+               if nearby_names else "")
+            + "; they never address, mention or tell stories about any "
+            "passing traveller."
+        )
     if player_addressed and player_name:
         _extend_new(lines, _player_lines(db, extra, mode, participants))
     lines.extend(_mixed_voice_guidance(mode))
@@ -1257,7 +1320,8 @@ def _conversation_prompt(
     if addressable:
         lines.append(
             "Also nearby: "
-            + ", ".join(addressable[:5])
+            + ", ".join(tag_companions(
+                addressable[:5], participants, config))
             + ". A speaker may address one of them. "
             + _nearby_gender_text(extra, nearby_names)
         )
@@ -1357,6 +1421,17 @@ def _generate_single_line(
     )
 
 
+def _rumor_refused(db, event_id: int, extra: Dict) -> bool:
+    """A scene the worldserver queued only for a fresh rumor, which
+    the bridge will not tell here (an instance, a fight, a screenshot
+    or a hostile speaker): skip it rather than turn it into small talk
+    that skipped the ambient roll."""
+    if not extra.get('rumor_forced'):
+        return False
+    _mark_event(db, event_id, 'skipped')
+    return True
+
+
 def handle_proximity_say(db, client, config, event):
     event_id = int(event['id'])
     extra = parse_extra_data(
@@ -1369,6 +1444,11 @@ def handle_proximity_say(db, client, config, event):
         _mark_event(db, event_id, 'skipped')
         return False
 
+    rumor = pick_rumor(db, config, extra, participants[:1])
+    if rumor is None and _rumor_refused(db, event_id, extra):
+        return False
+    if rumor is not None and rumor.addressed:
+        extra = {**extra, 'player_addressed': True}
     ok = _generate_single_line(
         db,
         client,
@@ -1376,8 +1456,14 @@ def handle_proximity_say(db, client, config, event):
         event_id,
         extra,
         participants[0],
+        topic=rumor,
         label='proximity_say',
     )
+    if ok:
+        record_voicing(
+            db, event_id,
+            int(extra.get('player_guid', 0) or 0), rumor,
+        )
     _mark_event(
         db, event_id,
         'completed' if ok else 'skipped',
@@ -1399,8 +1485,13 @@ def handle_proximity_conversation(
         _mark_event(db, event_id, 'skipped')
         return False
 
+    rumor = pick_rumor(db, config, extra, participants)
+    if rumor is None and _rumor_refused(db, event_id, extra):
+        return False
+    if rumor is not None and rumor.addressed:
+        extra = {**extra, 'player_addressed': True}
     prompt = _conversation_prompt(
-        db, extra, participants, config=config,
+        db, extra, participants, config=config, rumor=rumor,
     )
     max_lines = int(extra.get('max_lines', 3) or 3)
     # Each line needs ~60-80 tokens for JSON structure
@@ -1476,6 +1567,8 @@ def handle_proximity_conversation(
             "to single-line output after parse failure",
             event_id,
         )
+        # The rumor stays the subject: a scene queued for it must not
+        # turn into small talk, and a told rumor is counted.
         fallback = _generate_single_line(
             db,
             client,
@@ -1483,14 +1576,18 @@ def handle_proximity_conversation(
             event_id,
             extra,
             participants[0],
+            topic=rumor,
             label='proximity_conversation_fallback',
         )
+        if fallback:
+            record_voicing(db, event_id, player_guid, rumor)
         _mark_event(
             db, event_id,
             'completed' if fallback else 'skipped',
         )
         return fallback
 
+    record_voicing(db, event_id, player_guid, rumor)
     _mark_event(db, event_id, 'completed')
     return True
 
@@ -1532,6 +1629,7 @@ def handle_proximity_reply(db, client, config, event):
         'qualification': extra.get(
             'responder_qualification', ''
         ),
+        'group': extra.get('responder_group') or {},
     }
     # Newer payloads carry the responder's own gender; bots fall back
     # to their guid lookup when it is missing.
@@ -1808,6 +1906,7 @@ def _player_say_single_prompt(
             guild_name=info.get('guild_name', ''),
         )]
     lines.extend(_same_guild_lines(db, extra, [speaker]))
+    lines.extend(_party_presence_lines(db, extra, [speaker], config))
     brief_casual = bool(extra.get('brief_casual'))
     lines.extend([
         (
@@ -1861,7 +1960,9 @@ def _player_say_single_prompt(
         lines.append(
             "Reply to the player. Other nearby people may be mentioned "
             "but not addressed: "
-            + ", ".join(nearby_names[:5]) + ". "
+            + ", ".join(tag_companions(
+                nearby_names[:5], [speaker], config))
+            + ". "
             + _nearby_gender_text(extra, nearby_names)
         )
 
@@ -1916,6 +2017,7 @@ def _player_say_conversation_prompt(
     lines.extend(_same_guild_lines(
         db, extra, participants, third_person=True
     ))
+    lines.extend(_party_presence_lines(db, extra, participants, config))
     lines.extend(_location_lines(
         extra, mode, participants, db=db,
     ))
@@ -1974,7 +2076,8 @@ def _player_say_conversation_prompt(
     if nearby_names:
         lines.append(
             "Also nearby: "
-            + ", ".join(nearby_names[:5])
+            + ", ".join(tag_companions(
+                nearby_names[:5], participants, config))
             + ". They may be mentioned but are not participants. "
             + _nearby_gender_text(extra, nearby_names)
         )
@@ -2053,6 +2156,7 @@ def _player_emote_single_prompt(
         ]
         lines.extend(_same_guild_lines(db, extra, [speaker]))
     lines.extend(_location_lines(extra, mode, [speaker], db=db))
+    lines.extend(_party_presence_lines(db, extra, [speaker], config))
     if speaker_is_npc:
         disposition = _npc_disposition_guidance(speaker)
         if disposition:
@@ -2146,6 +2250,7 @@ def _player_emote_conversation_prompt(
     lines.extend(_same_guild_lines(
         db, extra, participants, third_person=True
     ))
+    lines.extend(_party_presence_lines(db, extra, participants, config))
     lines.extend(_location_lines(extra, mode, participants, db=db))
     lines.extend(_mixed_voice_guidance(mode))
     _extend_new(lines, _player_lines(db, extra, mode, participants))

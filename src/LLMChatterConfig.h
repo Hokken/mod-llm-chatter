@@ -176,6 +176,15 @@ public:
     uint32 _groupLootCooldown;
     // Bot Need/Greed roll comments
     bool _lootRollCommentEnable;
+    // Bot memories: discovery is scanned in the worldserver
+    bool _memoryEnable;
+    bool _lettersEnable;
+    uint32 _lettersPollSeconds;
+    bool _rumorsEnable;
+    uint32 _rumorsRefreshSeconds;
+    bool _memoryDiscoveryEnable;
+    uint32 _memoryDiscoveryMinLevel;
+    uint32 _memoryDiscoveryRange;
     bool _lootRollCommentNeedEnable;
     bool _lootRollCommentGreedEnable;
     bool _lootRollCommentEquipmentEnable;
@@ -311,6 +320,10 @@ public:
     // ambient, world events, and player-message replies)
     bool _generalChannelEnable;
 
+    // Alt bots (bots a real player logged in) as General and
+    // Guild speakers alongside random bots (issue #98)
+    bool _altBotsEnable;
+
     // General chat reactions
     bool _useGeneralChatReact;
     uint32 _generalChatChance;
@@ -435,6 +448,9 @@ public:
     uint32 _proxChatterInstanceScanInterval;
     uint32 _proxChatterScanRadius;
     uint32 _proxChatterPlayerSayScanRadius;
+    // Group awareness: a group member within this many yards of
+    // a speaking bot (same map and instance) counts as present.
+    uint32 _groupAwarenessNearbyRadius;
     uint32 _proxChatterChance;
     uint32 _proxChatterOutdoorChance;
     uint32 _proxChatterInstanceChance;
