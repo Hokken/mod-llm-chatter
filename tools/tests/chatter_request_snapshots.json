@@ -1,0 +1,561 @@
+{
+  "anthropic/alias-haiku": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 350,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "claude-haiku-4-5-20251001",
+          "temperature": 0.8
+        },
+        "headers": {
+          "x-api-key": "test-anthropic"
+        },
+        "url": "POST https://api.anthropic.com/v1/messages"
+      }
+    ],
+    "text": "ok"
+  },
+  "anthropic/default": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 350,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "claude-haiku-4-5-20251001",
+          "temperature": 0.8
+        },
+        "headers": {
+          "x-api-key": "test-anthropic"
+        },
+        "url": "POST https://api.anthropic.com/v1/messages"
+      }
+    ],
+    "text": "ok"
+  },
+  "anthropic/thinking-adaptive-x2": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 700,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "claude-haiku-4-5-20251001",
+          "temperature": 0.8,
+          "thinking": {
+            "type": "adaptive"
+          }
+        },
+        "headers": {
+          "x-api-key": "test-anthropic"
+        },
+        "url": "POST https://api.anthropic.com/v1/messages"
+      }
+    ],
+    "text": "ok"
+  },
+  "anthropic/thinking-disabled": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 350,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "claude-haiku-4-5-20251001",
+          "temperature": 0.8,
+          "thinking": {
+            "type": "disabled"
+          }
+        },
+        "headers": {
+          "x-api-key": "test-anthropic"
+        },
+        "url": "POST https://api.anthropic.com/v1/messages"
+      }
+    ],
+    "text": "ok"
+  },
+  "google/alias": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 700,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "gemini-3-flash-preview",
+          "reasoning_effort": "minimal",
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer test-google"
+        },
+        "url": "POST https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "google/default": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 700,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "gemini-3.1-flash-lite",
+          "reasoning_effort": "minimal",
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer test-google"
+        },
+        "url": "POST https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "google/effort-none": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 700,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "gemini-3.1-flash-lite",
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer test-google"
+        },
+        "url": "POST https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "google/multiplier-invalid": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 700,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "gemini-3.1-flash-lite",
+          "reasoning_effort": "minimal",
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer test-google"
+        },
+        "url": "POST https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "google/thinking-budget-0": {
+    "requests": [
+      {
+        "body": {
+          "extra_body": {
+            "google": {
+              "thinking_config": {
+                "thinking_budget": 0
+              }
+            }
+          },
+          "max_tokens": 700,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "gemini-3.1-flash-lite",
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer test-google"
+        },
+        "url": "POST https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "ollama/alias-haiku": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 350,
+          "messages": [
+            {
+              "content": "/no_think Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "claude-haiku-4-5-20251001",
+          "reasoning_effort": "none",
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer ollama"
+        },
+        "url": "POST http://localhost:11434/v1/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "ollama/thinking-off": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 350,
+          "messages": [
+            {
+              "content": "/no_think Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "qwen3:4b",
+          "reasoning_effort": "none",
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer ollama"
+        },
+        "url": "POST http://localhost:11434/v1/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "ollama/thinking-on": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 350,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "qwen3:4b",
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer ollama"
+        },
+        "url": "POST http://localhost:11434/v1/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "openai/gpt-4o-mini": {
+    "requests": [
+      {
+        "body": {
+          "max_completion_tokens": 350,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "gpt-4o-mini",
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer test-openai"
+        },
+        "url": "POST https://api.openai.com/v1/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "openai/gpt-5-mini/effort-low-x3": {
+    "requests": [
+      {
+        "body": {
+          "max_completion_tokens": 1050,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "gpt-5-mini",
+          "reasoning_effort": "low"
+        },
+        "headers": {
+          "authorization": "Bearer test-openai"
+        },
+        "url": "POST https://api.openai.com/v1/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "openai/gpt-5.2/effort-empty": {
+    "requests": [
+      {
+        "body": {
+          "max_completion_tokens": 1400,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "gpt-5.2"
+        },
+        "headers": {
+          "authorization": "Bearer test-openai"
+        },
+        "url": "POST https://api.openai.com/v1/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "openai/gpt-5.2/effort-none": {
+    "requests": [
+      {
+        "body": {
+          "max_completion_tokens": 350,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "gpt-5.2",
+          "reasoning_effort": "none",
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer test-openai"
+        },
+        "url": "POST https://api.openai.com/v1/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "openai/gpt-6-luna/effort-none": {
+    "requests": [
+      {
+        "body": {
+          "max_completion_tokens": 350,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "gpt-6-luna",
+          "reasoning_effort": "none",
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer test-openai"
+        },
+        "url": "POST https://api.openai.com/v1/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "openai_compatible/key": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 350,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "local-model",
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer local-key"
+        },
+        "url": "POST http://local.test:8080/v1/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "openai_compatible/no-key": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 350,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "haiku",
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer not-needed"
+        },
+        "url": "POST http://local.test:8080/v1/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "openrouter/attribution": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 350,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "openai/gpt-4o-mini",
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer test-openrouter",
+          "http-referer": "https://example.test",
+          "x-openrouter-title": "Snapshot"
+        },
+        "url": "POST https://openrouter.ai/api/v1/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "openrouter/effort-high-exclude-x2": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 700,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "deepseek/deepseek-v4-flash",
+          "reasoning": {
+            "effort": "High",
+            "exclude": true
+          },
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer test-openrouter"
+        },
+        "url": "POST https://openrouter.ai/api/v1/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "openrouter/effort-none": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 350,
+          "messages": [
+            {
+              "content": "Say something.",
+              "role": "user"
+            }
+          ],
+          "model": "deepseek/deepseek-v4-flash",
+          "reasoning": {
+            "effort": "none"
+          },
+          "temperature": 0.8
+        },
+        "headers": {
+          "authorization": "Bearer test-openrouter"
+        },
+        "url": "POST https://openrouter.ai/api/v1/chat/completions"
+      }
+    ],
+    "text": "ok"
+  },
+  "quick/anthropic/default": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 50,
+          "messages": [
+            {
+              "content": "Classify this.",
+              "role": "user"
+            }
+          ],
+          "model": "claude-haiku-4-5-20251001",
+          "temperature": 0.1
+        },
+        "headers": {
+          "x-api-key": "test-anthropic"
+        },
+        "url": "POST https://api.anthropic.com/v1/messages"
+      }
+    ],
+    "text": "ok"
+  },
+  "quick/openrouter/effort-none": {
+    "requests": [
+      {
+        "body": {
+          "max_tokens": 50,
+          "messages": [
+            {
+              "content": "Classify this.",
+              "role": "user"
+            }
+          ],
+          "model": "deepseek/deepseek-v4-flash",
+          "reasoning": {
+            "effort": "none"
+          },
+          "temperature": 0.1
+        },
+        "headers": {
+          "authorization": "Bearer test-openrouter"
+        },
+        "url": "POST https://openrouter.ai/api/v1/chat/completions"
+      }
+    ],
+    "text": "ok"
+  }
+}

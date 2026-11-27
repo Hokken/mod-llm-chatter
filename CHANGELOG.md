@@ -1,5 +1,17 @@
 # Changelog
 
+### 2026-11-27 - Provider Request Builder Shared With mod-llm-guide
+
+* The provider request building (OpenAI-compatible request options,
+  Anthropic thinking and budget, Google and OpenRouter options, generic
+  OpenAI-compatible client settings, attribution headers, model aliases)
+  moved from `tools/chatter_llm.py` into `tools/llm_providers.py`, which
+  is mirrored verbatim in mod-llm-guide. Existing imports from
+  `chatter_llm` keep working.
+* A wire-level request snapshot test proves every provider sends exactly
+  the same requests as before.
+* No behaviour, configuration or database changes.
+
 ### 2026-11-27 - Model Compatibility Layer Shared With mod-llm-guide
 
 * `tools/llm_compat.py` is now mirrored verbatim in mod-llm-guide, and a
