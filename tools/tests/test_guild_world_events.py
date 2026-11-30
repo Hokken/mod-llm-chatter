@@ -366,9 +366,11 @@ def test_insert_chat_message_can_store_a_held_row():
             delay_seconds=15, held=held)
         sql, params = db.cur.calls[-1]
         assert 'CASE WHEN %s THEN NULL' in sql
-        # The flag sits right before the delay binding.
+        # The flag comes first, then the reserved epoch (bound
+        # twice, unset here), then the delay.
         assert params[12] == (1 if held else 0)
-        assert params[13] == 15
+        assert params[13] is None and params[14] is None
+        assert params[15] == 15
 
 
 def test_cpp_meet_greeting_is_rechecked_at_delivery():

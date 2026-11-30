@@ -48,7 +48,7 @@ class ArrivalTests(unittest.TestCase):
                     'get_player_zone': (0, 0), 'build_gear_context': '',
                     '_get_recent_chat': [], 'get_group_members': [],
                     '_maybe_talent_context': None, 'build_bg_arrival_prompt': 'hi',
-                    '_store_chat': None, '_mark_event': None,
+                    '_mark_event': None,
                 }.items():
                     stack.enter_context(patch.object(group, name, return_value=value))
                 stack.enter_context(patch.object(group.random, 'randint',

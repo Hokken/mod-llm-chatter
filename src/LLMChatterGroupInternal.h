@@ -198,7 +198,17 @@ void ResolvePlaceholders(
     const std::string& target,
     const std::string& caster,
     const std::string& spell);
+// llm_group_chat_history holds only what the whole group heard
+// (LLMChatterGroup.cpp); every writer goes through these.
+bool IsGroupWideAudience(
+    Player* speaker, Group* target,
+    Group* sendGroup, bool subgroupOnly);
+void RecordGroupHistoryLine(
+    uint32 groupId, uint32 speakerGuid,
+    std::string const& speakerName, bool isBot,
+    std::string const& message, time_t heardAt);
 void RecordCachedChatHistory(
+    Player* speaker, Group* group,
     uint32 groupId, uint32 botGuid,
     const std::string& botName,
     const std::string& message);

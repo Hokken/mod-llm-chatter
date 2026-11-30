@@ -406,6 +406,22 @@ void LLMChatterConfig::LoadConfig()
         GetChatterOption<uint32>(
             "LLMChatter.PartyGate."
             "UrgentMinGapSeconds", 0);
+    _groupFollowUpDelayMin =
+        std::max(
+            1u,
+            std::min(
+                GetChatterOption<uint32>(
+                    "LLMChatter.GroupChatter."
+                    "FollowUpDelayMinSeconds", 3),
+                60u));
+    _groupFollowUpDelayMax =
+        std::max(
+            _groupFollowUpDelayMin,
+            std::min(
+                GetChatterOption<uint32>(
+                    "LLMChatter.GroupChatter."
+                    "FollowUpDelayMaxSeconds", 6),
+                60u));
 
     // Event system settings
     _useEventSystem = GetChatterOption<bool>("LLMChatter.UseEventSystem", true);

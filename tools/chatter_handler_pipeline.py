@@ -32,7 +32,6 @@ from chatter_guild_profile import get_character_guild_name
 from chatter_member_gender import party_gender_line
 from chatter_group_state import (
     _mark_event,
-    _store_chat,
     _get_recent_chat,
     format_chat_history,
     get_bot_traits,
@@ -390,11 +389,6 @@ def run_group_handler(
 
         message = result['message']
 
-        # 14. Store chat
-        _store_chat(
-            db, group_id, bot_guid,
-            bot_name, True, message,
-        )
         # The reaction interrupts (or, for a wipe or
         # death, takes over) the conversation thread.
         note_event(

@@ -1,5 +1,28 @@
 # Changelog
 
+### 2026-11-30 - Party Chatter Order and Heard History (#100)
+
+* **Fixed**: party lines due in the same second could reach the chat window
+  out of order. Delivery now breaks `deliver_at` ties by queue order.
+* **Fixed**: a multi-line party conversation (idle, nearby object,
+  screenshot, emote observer) now reserves the pacing gate once. Its lines
+  keep their order and spacing, are compressed to end within
+  `MaxFillerDelaySeconds`, and never end later than before. **New**:
+  `LLMChatter.PartyGate.SequenceMinLineGapSeconds` (default 4).
+* **Fixed**: party prompts could answer lines nobody had heard yet. The
+  server now writes party history when a line is sent, and only if the whole
+  group heard it (raid subgroups and the original party in a BG count);
+  only spoken text counts. In a raid split over several subgroups,
+  party-channel lines stay out of shared history.
+* Replies that answer a line queued just before them (join welcome, batch
+  greetings and welcome, composition comment, second-bot reply) wait until
+  that line is heard, then follow after
+  `LLMChatter.GroupChatter.FollowUpDelayMinSeconds`/`MaxSeconds` (3/6), or
+  are cancelled if it never is. Batch greetings are now spaced this way
+  instead of every 2 s. **New** keys added to both config templates.
+* Requires a server rebuild; deploy the bridge and server together. No
+  database changes.
+
 ### 2026-11-27 - Quieter Anthropic SDK Logs
 
 * The bridge log no longer shows an "HTTP Request: POST ..." line for every

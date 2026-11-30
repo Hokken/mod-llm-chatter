@@ -903,13 +903,41 @@ def cleanup_expired_events(
     """)
     deleted_count += cursor.rowcount
 
-    # Prune delivered messages older than 1 hour
+    # Cancel held party follow-ups whose line before them
+    # (same event, sequence - 1) ended without being spoken
+    # or no longer exists. C++ settles them when that line
+    # is delivered or dropped, but the stale sweep finalizes
+    # late rows without telling it.
+    cursor.execute("""
+        UPDATE llm_chatter_messages f
+        LEFT JOIN llm_chatter_messages a
+          ON a.event_id = f.event_id
+         AND a.sequence = f.sequence - 1
+        SET f.delivered = 1, f.delivered_at = NOW(),
+            f.drop_reason = 'antecedent_not_delivered'
+        WHERE f.delivered = 0
+          AND f.deliver_at IS NULL
+          AND f.event_id IS NOT NULL
+          AND f.sequence > 0
+          AND f.channel IN ('party', 'raid', 'battleground')
+          AND (a.id IS NULL
+               OR (a.delivered = 1
+                   AND a.drop_reason IS NOT NULL))
+    """)
+    deleted_count += cursor.rowcount
+
+    # Prune delivered messages older than 1 hour (a held
+    # row cancelled before release never got a deliver_at)
     cursor.execute("""
         DELETE FROM llm_chatter_messages
         WHERE delivered = 1
-          AND deliver_at < DATE_SUB(
-              NOW(), INTERVAL 1 HOUR
-          )
+          AND (deliver_at < DATE_SUB(
+                   NOW(), INTERVAL 1 HOUR
+               )
+               OR (deliver_at IS NULL
+                   AND delivered_at < DATE_SUB(
+                       NOW(), INTERVAL 1 HOUR
+                   )))
     """)
     deleted_count += cursor.rowcount
 

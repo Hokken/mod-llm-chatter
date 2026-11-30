@@ -55,6 +55,7 @@ if str(TOOLS_DIR) not in sys.path:
 import chatter_group  # noqa: E402
 import chatter_handler_pipeline  # noqa: E402
 import chatter_threads as th  # noqa: E402
+from chatter_party_gate import PartySlot  # noqa: E402
 from chatter_group import (  # noqa: E402
     build_idle_chatter_prompt,
     build_idle_conversation_prompt,
@@ -505,7 +506,6 @@ def _idle_patches(db, response, inserted):
                      return_value=response),
         patch.object(chatter_group, 'insert_chat_message',
                      side_effect=fake_insert),
-        patch.object(chatter_group, '_store_chat'),
         patch.object(chatter_group, 'build_gear_context',
                      return_value=''),
         patch.object(chatter_group, 'attach_speaker_gear'),
@@ -515,6 +515,11 @@ def _idle_patches(db, response, inserted):
                      return_value=None),
         patch.object(chatter_group, 'calculate_dynamic_delay',
                      return_value=1),
+        # The party gate is not under test here; reserve each
+        # line at its requested delay.
+        patch.object(chatter_group, 'reserve_party_sequence',
+                     side_effect=lambda db, config, group_id, delays,
+                     **kwargs: [PartySlot(None, int(d)) for d in delays]),
     ]
 
 
@@ -611,7 +616,6 @@ def test_pipeline_notes_event_with_its_message_id():
         patch.object(chatter_handler_pipeline, 'run_single_reaction',
                      return_value={'ok': True, 'message': 'Ow.',
                                    'message_id': 77}),
-        patch.object(chatter_handler_pipeline, '_store_chat'),
         patch.object(chatter_handler_pipeline, '_mark_event'),
         patch.object(chatter_handler_pipeline, 'update_bot_mood'),
     ]
@@ -1095,7 +1099,6 @@ def _pipeline_patches(reaction_side_effect):
                      return_value=None),
         patch.object(chatter_handler_pipeline, 'run_single_reaction',
                      side_effect=reaction_side_effect),
-        patch.object(chatter_handler_pipeline, '_store_chat'),
         patch.object(chatter_handler_pipeline, '_mark_event'),
         patch.object(chatter_handler_pipeline, 'update_bot_mood'),
     ]

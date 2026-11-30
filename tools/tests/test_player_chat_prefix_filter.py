@@ -103,7 +103,7 @@ def test_all_player_chat_paths_filter_before_side_effects():
         "void HandleGroupPlayerBeforeSendChatMessageImpl(",
         (r"NormalizeChatTextForDb\s*\(",),
         (
-            "INSERT INTO llm_group_chat_history",
+            r"RecordGroupHistoryLine\s*\(",
             "_groupPlayerMsgCooldowns.find",
             r'QueueChatterEvent\s*\(\s*"bot_group_player_msg"',
         ),

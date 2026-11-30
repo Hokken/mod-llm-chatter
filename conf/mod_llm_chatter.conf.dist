@@ -2541,6 +2541,21 @@ LLMChatter.GroupChatter.PlayerMsgConversationChance = 30
 LLMChatter.GroupChatter.PlayerMsgSecondBotChance = 25
 
 #
+#   LLMChatter.GroupChatter.FollowUpDelayMinSeconds
+#   LLMChatter.GroupChatter.FollowUpDelayMaxSeconds
+#       Seconds (random in this range) between a party line being
+#       heard and the line that answers it in the same exchange: a
+#       welcome after a join greeting, each greeting of a group join
+#       after the previous one, a second bot's reply after the first,
+#       a composition comment after the welcome. The answering line
+#       waits until the line before it was actually spoken to the
+#       whole party, and is dropped if it never was.
+#       Default: 3, 6 (1-60)
+#
+LLMChatter.GroupChatter.FollowUpDelayMinSeconds = 3
+LLMChatter.GroupChatter.FollowUpDelayMaxSeconds = 6
+
+#
 #   LLMChatter.GroupChatter.PlayerMsgCooldown
 #       Minimum seconds between group reactions to player
 #       chat messages. The default keeps player-authored
@@ -3951,6 +3966,18 @@ LLMChatter.PartyGate.PreLLMDeferThresholdSeconds = 4
 #       Default: 45
 #
 LLMChatter.PartyGate.MaxFillerDelaySeconds = 45
+
+#
+#   LLMChatter.PartyGate.SequenceMinLineGapSeconds
+#       Minimum seconds between the lines of one multi-line filler
+#       exchange (idle, nearby-object, screenshot and emote-observer
+#       conversations). The exchange is reserved as one: its lines keep
+#       their order and natural spacing, and are compressed to end within
+#       MaxFillerDelaySeconds; this gap is the floor of that compression
+#       (lowered automatically only when the lines would not fit).
+#       Default: 4
+#
+LLMChatter.PartyGate.SequenceMinLineGapSeconds = 4
 
 #
 #   LLMChatter.PartyGate.DebugLog

@@ -11,6 +11,8 @@
 #include "LLMChatterGroup.h"
 #include "LLMChatterGroupAwareness.h"
 #include "LLMChatterGroupGuard.h"
+#include "LLMChatterGroupInternal.h"
+#include "LLMChatterHeardAudience.h"
 #include "LLMChatterGuild.h"
 #include "LLMChatterGuildPvP.h"
 #include "LLMChatterGuildWorld.h"
@@ -30,6 +32,7 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "Playerbots.h"
+#include "Random.h"
 #include "World.h"
 #include "WorldSession.h"
 
@@ -230,6 +233,123 @@ bool IsFactionBoundReplyEvent(
         || eventType == "guild_login_greeting";
 }
 
+// Event extra_data key (+ sequence): 1 when that chain line was
+// heard by the group, 0 when it was sent but not to all of it.
+// Mirrored in tools/chatter_db.py (CHAIN_HEARD_KEY_PREFIX).
+constexpr char const* LLM_CHATTER_CHAIN_HEARD_KEY_PREFIX =
+    "party_chain_heard_";
+// Event extra_data key (+ sequence) the bridge sets to 1 before it
+// queues a held follow-up at that sequence (chatter_db.py
+// CHAIN_HELD_KEY_PREFIX): only such rows are bound to the group.
+constexpr char const* LLM_CHATTER_CHAIN_HELD_KEY_PREFIX =
+    "party_chain_held_";
+
+// Party exchanges whose later lines are inserted held (no
+// deliver_at) behind the line they answer: a welcome behind a join
+// greeting, each batch greeting behind the previous one, a second
+// reply behind the first, a composition comment behind the last.
+// A held line is released only once the line before it (same
+// event, sequence - 1) was heard by the group, and is cancelled
+// otherwise.
+static bool IsPartyChainEvent(std::string const& eventType)
+{
+    return eventType == "bot_group_join"
+        || eventType == "bot_group_join_batch"
+        || eventType == "bot_group_player_msg";
+}
+
+static void CancelHeldPartyFollowUps(
+    uint32 eventId, uint32 sequence, char const* reason)
+{
+    CharacterDatabase.DirectExecute(
+        "UPDATE llm_chatter_messages "
+        "SET delivered = 1, delivered_at = NOW(), "
+        "drop_reason = '{}' "
+        "WHERE event_id = {} AND sequence > {} "
+        "AND delivered = 0 AND deliver_at IS NULL "
+        "AND channel IN ('party', 'raid', 'battleground')",
+        reason, eventId, sequence);
+}
+
+// Called after a chain line was sent, before its row is finalized:
+// the bridge reads this outcome when it inserts a held follow-up
+// after the line already went out (chatter_db.settle_held_follow_up).
+static void SettlePartyChainAfterSend(
+    uint32 eventId, uint32 sequence, bool heard)
+{
+    CharacterDatabase.DirectExecute(
+        "UPDATE llm_chatter_events "
+        "SET extra_data = JSON_SET(extra_data, '$.{}{}', {}) "
+        "WHERE id = {} AND JSON_TYPE(extra_data) = 'OBJECT'",
+        LLM_CHATTER_CHAIN_HEARD_KEY_PREFIX, sequence,
+        heard ? 1 : 0, eventId);
+}
+
+static void ReleaseOrCancelPartyChain(
+    uint32 eventId, uint32 sequence, bool heard)
+{
+    if (!heard)
+    {
+        CancelHeldPartyFollowUps(
+            eventId, sequence, "antecedent_not_heard");
+        return;
+    }
+    CharacterDatabase.DirectExecute(
+        "UPDATE llm_chatter_messages "
+        "SET deliver_at = DATE_ADD(NOW(), INTERVAL {} SECOND) "
+        "WHERE event_id = {} AND sequence = {} "
+        "AND delivered = 0 AND deliver_at IS NULL "
+        "AND channel IN ('party', 'raid', 'battleground')",
+        urand(sLLMChatterConfig->_groupFollowUpDelayMin,
+            sLLMChatterConfig->_groupFollowUpDelayMax),
+        eventId, sequence + 1);
+}
+
+// Rows whose spoken text belongs in the party's shared history:
+// group chatter, plus the BG arrival greeting, which goes out on the
+// BG channel but belongs to the party it was written for.
+static bool IsPartyHistoryRow(
+    std::string const& channel, std::string const& ownerSubsystem,
+    std::string const& eventType)
+{
+    if (channel != "party" && channel != "raid"
+        && channel != "battleground")
+        return false;
+    return ownerSubsystem == "group"
+        || (channel == "battleground"
+            && eventType == "bot_group_join_batch");
+}
+
+// Whether a line this bot speaks on channel now reaches every
+// in-world member of the group the row was written for (groupId):
+// the bot's current group or, in a BG, its original party; party
+// chat inside a raid reaches only the bot's subgroup.
+static bool ReachesWholeRowGroup(
+    Player* bot, uint32 groupId, std::string const& channel)
+{
+    if (!bot || !groupId)
+        return false;
+    Group* sendGroup = bot->GetGroup();
+    Group* original = bot->GetOriginalGroup();
+    Group* target = nullptr;
+    switch (LLMChatterHeard::PickTarget(groupId,
+        sendGroup ? sendGroup->GetGUID().GetCounter() : 0,
+        original ? original->GetGUID().GetCounter() : 0))
+    {
+        case LLMChatterHeard::Target::Current:
+            target = sendGroup;
+            break;
+        case LLMChatterHeard::Target::Original:
+            target = original;
+            break;
+        case LLMChatterHeard::Target::None:
+            break;
+    }
+    return target && IsGroupWideAudience(
+        bot, target, sendGroup,
+        channel == "party" && sendGroup && sendGroup->isRaidGroup());
+}
+
 void FinalizeDroppedMessage(
     uint32 messageId,
     uint32 eventId,
@@ -250,6 +370,15 @@ void FinalizeDroppedMessage(
         && (std::string(reason) == "speaker_group_changed"
             || std::string(reason) == "scene_closed"
             || std::string(reason) == "cancelled_after_group_drop");
+
+    // A held follow-up never answers a line that was not spoken.
+    // (Directed events and group drops cancel every later line of
+    // the event below, held ones included.)
+    if (eventId && IsPartyChainEvent(eventType)
+        && !IsDirectedProximityEvent(eventType) && !groupDrop)
+        CancelHeldPartyFollowUps(
+            eventId, sequence, "antecedent_not_delivered");
+
     if (!eventId
         || (!IsDirectedProximityEvent(eventType) && !groupDrop))
         return;
@@ -338,6 +467,12 @@ void DeliverPendingMessagesImpl()
         "INTERVAL 60 SECOND)");
 
     QueryResult result;
+    // Rows due in the same second (a party conversation
+    // clamped to one slot, or two producers) have no
+    // defined order on deliver_at alone. m.id breaks the
+    // tie in insertion order, which is sequence order
+    // within one conversation.
+    //
     // Proximity conversations are scheduled with
     // cumulative deliver_at gaps. If one line is
     // delivered late, gate the next line on the
@@ -381,7 +516,7 @@ void DeliverPendingMessagesImpl()
             "TIMESTAMPDIFF(SECOND, "
             "p.deliver_at, m.deliver_at)))) "
             "ORDER BY COALESCE(e.priority, 0) "
-            "DESC, m.deliver_at ASC LIMIT 1");
+            "DESC, m.deliver_at ASC, m.id ASC LIMIT 1");
     }
     else
     {
@@ -414,7 +549,7 @@ void DeliverPendingMessagesImpl()
             "p.delivered_at, NOW()) < "
             "TIMESTAMPDIFF(SECOND, "
             "p.deliver_at, m.deliver_at)))) "
-            "ORDER BY m.deliver_at ASC LIMIT 1");
+            "ORDER BY m.deliver_at ASC, m.id ASC LIMIT 1");
     }
 
     if (!result)
@@ -706,6 +841,26 @@ void DeliverPendingMessagesImpl()
             CloseProximityScene(eventId);
             CloseProximityScene(originSceneId);
         }
+        return;
+    }
+
+    // A held follow-up answers what the whole group heard before it:
+    // it is never spoken, or acted out, to an audience other than
+    // that group (its speaker changed group or subgroup after it was
+    // written or released). Only rows the bridge marked as held
+    // follow-ups are bound this way.
+    std::string const heldKey =
+        std::string(LLM_CHATTER_CHAIN_HELD_KEY_PREFIX)
+        + std::to_string(sequence);
+    bool heldFollowUp = bot && eventId && sequence > 0
+        && IsPartyChainEvent(eventType)
+        && IsPartyHistoryRow(channel, ownerSubsystem, eventType)
+        && ExtractJsonUInt(eventExtraData, heldKey.c_str()) == 1;
+    if (LLMChatterHeard::DropHeldFollowUpBeforeSend(heldFollowUp,
+            heldFollowUp && ReachesWholeRowGroup(bot, groupId, channel)))
+    {
+        FinalizeDroppedMessage(messageId, eventId, sequence,
+            eventType, "audience_changed");
         return;
     }
 
@@ -1740,15 +1895,42 @@ void DeliverPendingMessagesImpl()
             message);
     }
 
+    // Party history holds only speech the whole group heard, written
+    // when it was heard (the bridge no longer writes queued lines).
+    // Only the spoken text counts: a free-text action or an emote-only
+    // send is a local text emote that party members elsewhere never
+    // see. (With ActionAsEmote off the action is part of the spoken
+    // message and so part of what was heard.)
+    bool partyRow = sent && bot && groupId
+        && IsPartyHistoryRow(channel, ownerSubsystem, eventType);
+    bool partyChainLine = partyRow && eventId
+        && IsPartyChainEvent(eventType);
+    bool partyHeard = partyRow
+        && LLMChatterHeard::CountsAsHeard(sent, !message.empty(),
+            ReachesWholeRowGroup(bot, groupId, channel));
+    if (partyHeard)
+        RecordGroupHistoryLine(
+            groupId, botGuid, botName, true,
+            message, time(nullptr));
+    if (partyChainLine)
+        SettlePartyChainAfterSend(eventId, sequence, partyHeard);
+
     if (sent)
     {
+        // A party row keeps its group_id only when that whole group
+        // heard it, so readers of delivered rows by group (group
+        // awareness) see exactly the attribution history got.
         CharacterDatabase.DirectExecute(
             "UPDATE llm_chatter_messages "
             "SET delivered = 1, "
             "delivered_at = NOW(), "
-            "drop_reason = NULL "
+            "drop_reason = NULL{} "
             "WHERE id = {}",
+            partyRow && !partyHeard ? ", group_id = NULL" : "",
             messageId);
+        if (partyChainLine)
+            ReleaseOrCancelPartyChain(
+                eventId, sequence, partyHeard);
     }
     else if (botUnavailable)
     {

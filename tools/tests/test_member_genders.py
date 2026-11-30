@@ -153,7 +153,6 @@ def _run_event(db, members, player):
                      return_value=None),
         patch.object(pipeline, 'run_single_reaction',
                      side_effect=fake_reaction),
-        patch.object(pipeline, '_store_chat'),
         patch.object(pipeline, '_mark_event'),
         patch.object(pipeline, 'update_bot_mood'),
     ]

@@ -11,6 +11,7 @@ import random
 import threading
 import time
 
+from chatter_text import split_action_prefix
 from chatter_shared import (
     build_race_class_context,
     build_travel_state_from_row,
@@ -21,7 +22,6 @@ from chatter_shared import (
     get_gender_label,
     get_race_name,
     race_class_note,
-    shorten_chat_message,
     strip_speaker_prefix,
 )
 from chatter_mode import (
@@ -673,25 +673,15 @@ def _has_recent_event(
 # _mark_event from chatter_group_state.
 _mark_event = mark_event
 
-def _store_chat(
-    db, group_id, speaker_guid,
-    speaker_name, is_bot, message
-):
-    """Store a message in group chat history."""
-    cursor = db.cursor()
-    cursor.execute("""
-        INSERT INTO llm_group_chat_history
-        (group_id, speaker_guid, speaker_name,
-         is_bot, message)
-        VALUES (%s, %s, %s, %s, %s)
-    """, (
-        group_id, speaker_guid, speaker_name,
-        1 if is_bot else 0, shorten_chat_message(message)
-    ))
-    db.commit()
-
 def _get_recent_chat(db, group_id, limit=None):
     """Get recent chat messages for a group.
+
+    llm_group_chat_history holds only speech the whole group heard:
+    C++ writes it when a line is actually spoken (or received from
+    the player), stamped with that moment, never when the bridge
+    queues a line. A line still waiting for delivery is therefore not
+    here; a reply that must answer one gets it as its exchange lead
+    (format_exchange_lead), not as heard history.
 
     Returns list of dicts with speaker_name, is_bot,
     message — ordered oldest-first for natural
@@ -704,7 +694,7 @@ def _get_recent_chat(db, group_id, limit=None):
         SELECT speaker_name, is_bot, message
         FROM llm_group_chat_history
         WHERE group_id = %s
-        ORDER BY id DESC
+        ORDER BY created_at DESC, id DESC
         LIMIT %s
     """, (group_id, limit))
     rows = cursor.fetchall()
@@ -730,6 +720,31 @@ def format_chat_history(history):
     return (
         "\nRecent party chat:\n"
         + '\n'.join(lines)
+    )
+
+def format_exchange_lead(lines):
+    """Render the lines a reply directly follows in its own exchange.
+
+    lines: (speaker_name, text) pairs this producer queued just before
+    the reply it is generating. They are not heard yet, so they never
+    go into the chat history block; the reply is held and spoken only
+    after them (C++ releases it once the last one was heard by the
+    group, and cancels it otherwise). Returns '' when there are none.
+
+    Only the spoken part counts: a leading *action* goes out as a
+    local text emote that party members elsewhere never see.
+    """
+    lines = [
+        (name, split_action_prefix(text)[0])
+        for name, text in (lines or []) if text
+    ]
+    lines = [(name, text) for name, text in lines if text]
+    if not lines:
+        return ""
+    body = '\n'.join(f"  {name}: {text}" for name, text in lines)
+    return (
+        "\nThis is one exchange, and your line comes right "
+        "after these:\n" + body
     )
 
 def get_group_members(db, group_id):
@@ -818,7 +833,7 @@ def get_group_player_name(db, group_id):
         SELECT speaker_name
         FROM llm_group_chat_history
         WHERE group_id = %s AND is_bot = 0
-        ORDER BY id DESC
+        ORDER BY created_at DESC, id DESC
         LIMIT 1
     """, (group_id,))
     row = cursor.fetchone()

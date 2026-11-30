@@ -149,7 +149,6 @@ def _run_conversation(lines, brief_casual=False, fits=True,
         'strip_conversation_actions': lambda *a, **k: None,
         'calculate_dynamic_delay': lambda *a, **k: 1.0,
         'insert_chat_message': fake_insert,
-        '_store_chat': lambda *a, **k: None,
     }
     with patch.multiple(handlers, **passthrough), \
             patch.object(handlers.random, 'randint', lambda a, b: 3), \
