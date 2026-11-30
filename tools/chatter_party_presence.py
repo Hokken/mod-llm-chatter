@@ -299,7 +299,14 @@ def _delivered_lines(db, group_id: int, member_since: int,
                      is_raid: bool, limit: int,
                      window: int) -> List[Tuple[str, str, bool]]:
     """(speaker, text, is_player) for lines the group actually heard,
-    strictly after the speaker joined, oldest first."""
+    strictly after the speaker joined, oldest first.
+
+    Delivery keeps a group-chatter row's group_id only when that whole
+    group heard it (otherwise it is cleared when the row is finalized),
+    so a line spoken to another group, a subgroup or nobody never gets
+    in through the group it was queued for. Player lines come from
+    llm_group_chat_history, which holds only what the whole party
+    heard."""
     if db is None or limit <= 0:
         return []
     # (time heard, source, id, speaker, text, is_player)

@@ -52,6 +52,7 @@ if str(TOOLS_DIR) not in sys.path:
 import chatter_emote_observer as obs  # noqa: E402
 import chatter_emote_reaction as react  # noqa: E402
 import chatter_threads as th  # noqa: E402
+from chatter_party_gate import PartySlot  # noqa: E402
 
 GID = 7
 CONFIG = {'LLMChatter.ChatterMode': 'roleplay'}
@@ -100,7 +101,6 @@ class _Run:
             patch.object(obs, 'get_bot_traits', side_effect=traits),
             patch.object(obs, 'build_gear_context', return_value=''),
             patch.object(obs, 'build_party_context', return_value=''),
-            patch.object(obs, '_store_chat'),
             patch.object(obs, '_mark_event'),
             patch.object(obs, 'run_single_reaction',
                          side_effect=self._single),
@@ -110,14 +110,22 @@ class _Run:
                          side_effect=self._insert),
             patch.object(obs, 'calculate_dynamic_delay',
                          return_value=1),
+            patch.object(obs, 'reserve_party_sequence',
+                         side_effect=self._reserve),
         ]
+        self.reservations = []
 
     def _single(self, db, client, config, prompt, **kwargs):
         self.single_prompts.append(_text(prompt))
         return {'ok': True, 'message': 'Aww.', 'message_id': 9}
 
+    def _reserve(self, db, config, group_id, delays, **kwargs):
+        self.reservations.append((list(delays), kwargs.get('policy')))
+        return [PartySlot(1000 + i, i) for i in range(len(delays))]
+
     def _insert(self, db, guid, name, text, **kwargs):
         self.inserts.append((guid, name, text, kwargs['sequence']))
+        assert kwargs['reserved_slot'].epoch == 1000 + kwargs['sequence']
         return 100 + len(self.inserts)
 
     def run(self, event):
@@ -157,6 +165,8 @@ def test_party_bot_observer_two_line_exchange():
     assert [(g, n, s) for g, n, _, s in run.inserts] == [
         (102, 'Mira', 0), (101, 'Gruk', 1),
     ]
+    # Both lines are reserved together, in order.
+    assert run.reservations == [([2, 3], 'filler')]
     notes = th.snapshot(GID).interruptions
     assert [n['speaker'] for n in notes] == ['Mira', 'Gruk']
     assert [n['message_id'] for n in notes] == [101, 102]
@@ -204,7 +214,6 @@ def test_directed_reaction_notes_the_thread():
         patch.object(react, 'get_bot_traits', side_effect=_traits),
         patch.object(react, 'build_gear_context', return_value=''),
         patch.object(react, 'build_party_context', return_value=''),
-        patch.object(react, '_store_chat'),
         patch.object(react, '_mark_event'),
         patch.object(react, 'run_single_reaction', return_value={
             'ok': True, 'message': 'Hmph. Fine.', 'message_id': 77,

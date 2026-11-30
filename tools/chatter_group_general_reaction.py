@@ -19,7 +19,6 @@ from chatter_db import (
 from chatter_group_state import (
     _get_recent_chat,
     _mark_event,
-    _store_chat,
     format_chat_history,
     get_group_player_name,
 )
@@ -694,10 +693,6 @@ def _insert_statement(
         delivery_policy='bypass',
         delivery_reason=EVENT_TYPE,
     )
-    _store_chat(
-        db, group_id, bot['guid'],
-        bot['name'], True, text,
-    )
     return True
 
 
@@ -788,10 +783,6 @@ def _insert_conversation(
             group_id=group_id,
             delivery_policy=policy,
             delivery_reason=EVENT_TYPE,
-        )
-        _store_chat(
-            db, group_id, speaker_guid,
-            name, True, text,
         )
         inserted += 1
     return inserted > 0

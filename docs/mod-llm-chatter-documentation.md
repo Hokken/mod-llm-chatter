@@ -227,12 +227,12 @@ C++ delivery now has two modes:
 
 - fallback mode:
   - `WHERE delivered = 0 AND deliver_at <= NOW()`
-  - `ORDER BY deliver_at ASC LIMIT 1`
+  - `ORDER BY deliver_at ASC, id ASC LIMIT 1`
 - priority mode, when
   `LLMChatter.PrioritySystem.Enable = 1` and
   `LLMChatter.PrioritySystem.DeliveryOrderEnable = 1`:
   - ready rows are `LEFT JOIN`ed back to `llm_chatter_events`
-  - ordered by `COALESCE(e.priority, 0) DESC, m.deliver_at ASC`
+  - ordered by `COALESCE(e.priority, 0) DESC, m.deliver_at ASC, m.id ASC`
 
 So urgent event-backed rows can now overtake filler rows at final
 delivery time, while ambient rows with `event_id = NULL` stay lowest
@@ -2498,6 +2498,7 @@ a third bot participates beyond the guaranteed two.
 | `PlayerMsgConversationChance` | 30 | % chance of multi-bot reply to player message |
 | `PlayerMsgSecondBotChance` | 25 | % chance a 3rd bot joins the conversation |
 | `ChatHistoryLimit` | 10 | Recent Party transcript lines used for prompts and analysis, clamped to 1-50 |
+| `FollowUpDelayMinSeconds` / `FollowUpDelayMaxSeconds` | 3 / 6 | Seconds between a heard party line and the held line answering it in the same exchange (welcome, next batch greeting, second reply, composition comment); server and bridge |
 
 `ChatHistoryLimit` is a recent verbatim window, not a rolling summary or
 long-term bot memory. Raising it can improve short-term continuity at the cost
@@ -2525,7 +2526,8 @@ Each tick:
    fallback
 6. Selects a random bot, builds prompt with player context
 7. Validates response ends with `?` (retry once if not)
-8. Delivers via `insert_chat_message()` and stores in chat history
+8. Delivers via `insert_chat_message()`; the line enters chat
+   history when it is actually spoken
 
 ### Reply path (existing, no changes)
 
@@ -2580,7 +2582,7 @@ Two shared functions avoid code triplication:
 - `_quest_conversation_deliver()` — per-message cleanup
   (`strip_speaker_prefix`, `cleanup_message`, sentence-aware 255-char limit),
   staggered delays via `calculate_dynamic_delay()`, first message
-  gets action, stores chat history, marks event completed.
+  gets action, marks event completed.
 
 Three orchestration functions call these shared helpers:
 
@@ -4078,7 +4080,7 @@ strictly after `member_since` (the join second itself is excluded):
 
 | Context | Party | Raid | Bot-only group |
 |---|---|---|---|
-| Delivered bot lines (`llm_chatter_messages`, `delivered_at` set, no drop reason) | `party` channel | `raid` channel | none |
+| Delivered bot lines (`llm_chatter_messages`, `delivered_at` set, no drop reason; a group-chatter row keeps its `group_id` only when the whole group heard it) | `party` channel | `raid` channel | none |
 | Real player party lines (`llm_group_chat_history`, `is_bot = 0`) | yes | none (subgroup-only speech) | none |
 | Recent activity (quest accepted / turned in, dungeon entered, boss defeated, zone reached) | yes | none | none |
 | Conversation thread topic | never | never | never |
@@ -5699,7 +5701,7 @@ its original format-reliability limitations.
 | `llm_party_chat_pacing` | Python (bridge) + C++ direct sends | Python + C++ | Per-group party chat pacing slots and activity |
 | `llm_group_cached_responses` | Python | C++ | Pre-cached instant reactions |
 | `llm_group_bot_traits` | Python + C++ travel refresh | Python | Group personality, location, and live travel state |
-| `llm_group_chat_history` | Python | Python | Group anti-repetition history |
+| `llm_group_chat_history` | C++ (on delivery / player chat) | Python | Party prompt history: only lines the whole group heard, stamped when heard |
 | `llm_general_chat_history` | C++/Python read path | Python/C++ | General-channel history |
 | `llm_guild_chat_sessions` | C++ + Python | Python + C++ | Per-login Guild session, turn counter and rolling summary |
 | `llm_guild_session_history` | C++/Python | Python | Visible Guild transcript for every active session of that Guild |

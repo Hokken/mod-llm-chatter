@@ -28,6 +28,7 @@
 #include "LLMChatterBG.h"
 #include "LLMChatterGroup.h"
 #include "LLMChatterGroupInternal.h"
+#include "LLMChatterHeardAudience.h"
 #include "LLMChatterShared.h"
 
 #include "AchievementMgr.h"
@@ -694,21 +695,72 @@ void ResolvePlaceholders(
         message, sLLMChatterConfig->_maxMessageLength);
 }
 
-// Record a pre-cached message in chat history
-// so Python sees it for conversation context.
+// Party history is one table shared by every prompt of the group,
+// so a line belongs there only when all of the group heard it: every
+// in-world member of target is in the group the line was sent to
+// and, for a subgroup-only send (party chat inside a raid), in the
+// speaker's subgroup. Bots count as hearing party chat by membership.
+bool IsGroupWideAudience(
+    Player* speaker, Group* target,
+    Group* sendGroup, bool subgroupOnly)
+{
+    if (!speaker || !target || !sendGroup)
+        return false;
+    std::vector<LLMChatterHeard::MemberView> members;
+    for (GroupReference* ref = target->GetFirstMember();
+         ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        LLMChatterHeard::MemberView view;
+        view.inWorld = member && member->IsInWorld();
+        view.inSendGroup =
+            view.inWorld && member->GetGroup() == sendGroup;
+        view.inSpeakerSubgroup = view.inSendGroup
+            && sendGroup->SameSubGroup(speaker, member);
+        members.push_back(view);
+    }
+    return LLMChatterHeard::CoversWholeGroup(members, subgroupOnly);
+}
+
+// The single writer of llm_group_chat_history lines: what a group
+// heard, stamped with when it was heard (the INSERT itself is async
+// and may run late or out of order).
+void RecordGroupHistoryLine(
+    uint32 groupId, uint32 speakerGuid,
+    std::string const& speakerName, bool isBot,
+    std::string const& message, time_t heardAt)
+{
+    std::string text = NormalizeChatTextForDb(message, 255);
+    if (!groupId || text.empty())
+        return;
+    CharacterDatabase.Execute(
+        "INSERT INTO llm_group_chat_history "
+        "(group_id, speaker_guid, speaker_name, "
+        "is_bot, message, created_at) "
+        "VALUES ({}, {}, '{}', {}, '{}', FROM_UNIXTIME({}))",
+        groupId, speakerGuid,
+        EscapeString(speakerName),
+        isBot ? 1 : 0,
+        EscapeString(text),
+        static_cast<uint64>(heardAt));
+}
+
+// Record a pre-cached message the bot just sent with
+// SendPartyMessageInstant (a subgroup send inside a raid), so
+// Python sees it for conversation context when the whole group
+// heard it.
 void RecordCachedChatHistory(
+    Player* speaker, Group* group,
     uint32 groupId, uint32 botGuid,
     const std::string& botName,
     const std::string& message)
 {
-    CharacterDatabase.Execute(
-        "INSERT INTO llm_group_chat_history "
-        "(group_id, speaker_guid, speaker_name, "
-        "is_bot, message) "
-        "VALUES ({}, {}, '{}', 1, '{}')",
-        groupId, botGuid,
-        EscapeString(botName),
-        EscapeString(message));
+    if (!group || !IsGroupWideAudience(
+            speaker, group, group, group->isRaidGroup()))
+        return;
+    RecordGroupHistoryLine(
+        groupId, botGuid, botName, true,
+        message, time(nullptr));
 }
 
 // ============================================================================

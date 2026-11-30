@@ -700,6 +700,101 @@ def validate_emote(emote_str: Optional[str]) -> Optional[str]:
     return None
 
 
+# Event extra_data key (+ sequence) C++ sets after sending a party
+# chain line: 1 when the whole group heard it, 0 otherwise.
+# Mirrors LLM_CHATTER_CHAIN_HEARD_KEY_PREFIX in LLMChatterDelivery.cpp.
+CHAIN_HEARD_KEY_PREFIX = 'party_chain_heard_'
+# Event extra_data key (+ sequence) set before a held follow-up is
+# queued at that sequence; C++ binds only such rows to the group that
+# heard the line before them (LLM_CHATTER_CHAIN_HELD_KEY_PREFIX).
+CHAIN_HELD_KEY_PREFIX = 'party_chain_held_'
+
+
+def mark_held_follow_up(db, event_id: int, sequence: int) -> None:
+    """Record on the event that the row at sequence is a held
+    follow-up, before it is queued."""
+    cursor = db.cursor()
+    cursor.execute(
+        "UPDATE llm_chatter_events "
+        "SET extra_data = JSON_SET(extra_data, %s, 1) "
+        "WHERE id = %s AND JSON_TYPE(extra_data) = 'OBJECT'",
+        ('$.' + CHAIN_HELD_KEY_PREFIX + str(int(sequence)), event_id),
+    )
+    db.commit()
+
+
+def message_delivery_state(db, message_id: int) -> str:
+    """'pending' until delivery has finished with the row, then
+    'spoken' or 'dropped' (a missing row counts as dropped)."""
+    cursor = db.cursor()
+    cursor.execute(
+        "SELECT delivered, delivered_at, drop_reason "
+        "FROM llm_chatter_messages WHERE id = %s",
+        (message_id,),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return 'dropped'
+    if isinstance(row, dict):
+        delivered = row.get('delivered')
+        delivered_at = row.get('delivered_at')
+        drop_reason = row.get('drop_reason')
+    else:
+        delivered, delivered_at, drop_reason = row[0], row[1], row[2]
+    if not delivered or delivered_at is None:
+        return 'pending'
+    return 'dropped' if drop_reason else 'spoken'
+
+
+def party_chain_state(
+    db, antecedent_id: int, event_id: int, sequence: int,
+) -> str:
+    """Like message_delivery_state for a party chain line, except that a
+    line sent to only part of the group counts as 'dropped': a held
+    follow-up must answer only what the whole group heard. C++ records
+    that outcome on the event before it finalizes the line."""
+    state = message_delivery_state(db, antecedent_id)
+    if state != 'spoken':
+        return state
+    cursor = db.cursor()
+    cursor.execute(
+        "SELECT JSON_EXTRACT(extra_data, %s) "
+        "FROM llm_chatter_events WHERE id = %s",
+        ('$.' + CHAIN_HEARD_KEY_PREFIX + str(int(sequence)), event_id),
+    )
+    row = cursor.fetchone()
+    if isinstance(row, dict):
+        row = list(row.values())
+    heard = row[0] if row else None
+    return 'spoken' if str(heard).strip() == '1' else 'dropped'
+
+
+def settle_held_follow_up(
+    db, follow_up_id: int, state: str,
+    delay_seconds: int, drop_reason: str,
+) -> None:
+    """Release ('spoken') or cancel ('dropped') a follow-up inserted
+    held, behind a line whose delivery state is given; 'pending' leaves
+    it for C++ to settle when that line is delivered. Both updates only
+    touch a row that is still held, so settling twice is harmless."""
+    cursor = db.cursor()
+    if state == 'spoken':
+        cursor.execute(
+            "UPDATE llm_chatter_messages "
+            "SET deliver_at = DATE_ADD(NOW(), INTERVAL %s SECOND) "
+            "WHERE id = %s AND delivered = 0 AND deliver_at IS NULL",
+            (int(delay_seconds), follow_up_id),
+        )
+    elif state == 'dropped':
+        cursor.execute(
+            "UPDATE llm_chatter_messages "
+            "SET delivered = 1, delivered_at = NOW(), drop_reason = %s "
+            "WHERE id = %s AND delivered = 0 AND deliver_at IS NULL",
+            (drop_reason, follow_up_id),
+        )
+    db.commit()
+
+
 def insert_chat_message(
     db,
     bot_guid: int,
@@ -722,11 +817,18 @@ def insert_chat_message(
     addressee_bot_guid: int = None,
     addressee_npc_spawn_id: int = None,
     held: bool = False,
+    reserved_slot=None,
 ):
     """Insert a message into llm_chatter_messages.
 
     held=True stores the row with no deliver_at, so delivery never
     picks it up until something releases it (sets deliver_at).
+
+    reserved_slot is a PartySlot from reserve_party_sequence(): the
+    line was already reserved with the rest of its exchange, so the
+    per-line party gate is skipped and delay_seconds is ignored. Its
+    absolute epoch, when set, is stored as is so every line keeps the
+    due time the reservation computed.
 
     Centralised helper replacing individual INSERT
     statements across the codebase. Handles the emote
@@ -765,10 +867,17 @@ def insert_chat_message(
             owner_subsystem = 'other'
 
     final_delay = delay_seconds
-    if (
+    deliver_epoch = None
+    if reserved_slot is not None:
+        final_delay = reserved_slot.delay
+        deliver_epoch = reserved_slot.epoch
+    elif (
         config is not None
         and channel == 'party'
         and group_id
+        # A held row has no time yet: it is released behind the
+        # line it answers, and the gate sees it when delivered.
+        and not held
     ):
         final_delay = reserve_party_slot(
             db,
@@ -807,6 +916,7 @@ def insert_chat_message(
         VALUES (
             %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 0,
             CASE WHEN %s THEN NULL
+                 WHEN %s IS NOT NULL THEN FROM_UNIXTIME(%s)
                  ELSE DATE_ADD(NOW(), INTERVAL %s SECOND) END,
             %s, %s, %s, %s, %s, %s
         )
@@ -815,7 +925,8 @@ def insert_chat_message(
         bot_guid, bot_name, message,
         validate_emote(emote), action, npc_spawn_id,
         player_guid, channel, owner_subsystem,
-        1 if held else 0, int(final_delay),
+        1 if held else 0, deliver_epoch, deliver_epoch,
+        int(final_delay),
         group_id, delivery_policy, delivery_reason,
         addressee_player_guid, addressee_bot_guid,
         addressee_npc_spawn_id,

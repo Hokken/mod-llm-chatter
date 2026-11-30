@@ -25,7 +25,6 @@ from chatter_guild_profile import (
 )
 from chatter_group_state import (
     _mark_event,
-    _store_chat,
     build_party_context,
     get_bot_traits,
 )
@@ -141,10 +140,6 @@ def handle_emote_reaction(db, client, config, event):
         _mark_event(db, event_id, 'skipped')
         return False
 
-    _store_chat(
-        db, group_id, bot_guid,
-        bot_name, True, result['message'],
-    )
     # The emote moment joins the party conversation thread.
     note_event(
         group_id, 'bot_group_emote_reaction', bot_name,

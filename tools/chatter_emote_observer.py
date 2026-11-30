@@ -34,7 +34,6 @@ from chatter_guild_profile import (
 )
 from chatter_group_state import (
     _mark_event,
-    _store_chat,
     build_party_context,
     get_bot_traits,
 )
@@ -52,6 +51,7 @@ from chatter_text import (
 from chatter_threads import capture_session, note_event
 from chatter_party_gate import (
     defer_event_for_party_gate,
+    reserve_party_sequence,
     should_defer_party_generation,
 )
 
@@ -238,10 +238,6 @@ def handle_emote_observer(db, client, config, event):
         _mark_event(db, event_id, 'skipped')
         return False
 
-    _store_chat(
-        db, group_id, bot_guid,
-        bot_name, True, result['message'],
-    )
     note_event(
         group_id, 'bot_group_emote_observer', bot_name,
         result['message'],
@@ -344,33 +340,42 @@ def _party_bot_exchange(
     ):
         return False
 
-    delivered = 0
+    delays = []
     delay = 2.0
     prev_len = 0
-    for seq, (name, text, emote_name) in enumerate(lines):
+    for seq, (_, text, _) in enumerate(lines):
         if seq:
             delay += calculate_dynamic_delay(
                 len(text), config, prev_message_length=prev_len,
             )
+        delays.append(int(delay))
+        prev_len = len(text)
+
+    # One reservation for the exchange keeps the reply after
+    # the line it answers.
+    slots = reserve_party_sequence(
+        db, config, group_id, delays,
+        policy='filler', reason='bot_group_emote_observer',
+    )
+    delivered = 0
+    for seq, ((name, text, emote_name), delay, slot) in enumerate(
+        zip(lines, delays, slots)
+    ):
         message_id = insert_chat_message(
             db, guids[name], name, text,
-            channel='party', delay_seconds=int(delay),
+            channel='party', delay_seconds=delay,
             event_id=event_id, sequence=seq,
             emote=emote_name, config=config,
             group_id=group_id,
             delivery_policy='filler',
             delivery_reason='bot_group_emote_observer',
-        )
-        _store_chat(
-            db, group_id, guids[name],
-            name, True, text,
+            reserved_slot=slot,
         )
         note_event(
             group_id, 'bot_group_emote_observer',
             name, text,
             message_id=message_id, session=thread_session,
         )
-        prev_len = len(text)
         delivered += 1
     return delivered > 0
 

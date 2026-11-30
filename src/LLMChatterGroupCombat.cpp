@@ -132,7 +132,7 @@ void QueueStateCallout(
                 RecordPartyChatGateActivity(
                     groupId, "urgent", eventType);
                 RecordCachedChatHistory(
-                    groupId, botGuid,
+                    bot, group, groupId, botGuid,
                     botName, cachedMsg);
                 return;
             }
@@ -839,7 +839,7 @@ void HandleGroupPlayerEnterCombatImpl(
                 groupId, "urgent",
                 "bot_group_combat");
             RecordCachedChatHistory(
-                groupId, botGuid,
+                player, group, groupId, botGuid,
                 botName, cachedMsg);
             return;
         }
@@ -1042,14 +1042,16 @@ void HandleGroupPlayerBeforeSendChatMessageImpl(
         return;
     }
 
-    CharacterDatabase.Execute(
-        "INSERT INTO llm_group_chat_history "
-        "(group_id, speaker_guid, speaker_name,"
-        " is_bot, message) "
-        "VALUES ({}, {}, '{}', 0, '{}')",
-        groupId, playerGuid,
-        EscapeString(playerName),
-        EscapeString(safeMsg));
+    // Party chat inside a raid reaches only the player's
+    // subgroup; shared group history keeps only what the whole
+    // group heard (IsGroupWideAudience).
+    if (IsGroupWideAudience(
+            player, group, group, group->isRaidGroup()))
+    {
+        RecordGroupHistoryLine(
+            groupId, playerGuid, playerName, false,
+            safeMsg, time(nullptr));
+    }
 
     time_t now = time(nullptr);
     auto it =
@@ -1943,7 +1945,7 @@ void HandleGroupPlayerSpellCastImpl(
                 groupId, "urgent",
                 "bot_group_spell_cast");
             RecordCachedChatHistory(
-                groupId, botGuid,
+                reactor, group, groupId, botGuid,
                 botName, cachedMsg);
             return;
         }

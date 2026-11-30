@@ -31,6 +31,7 @@ import random
 import re
 import threading
 import time
+from typing import NamedTuple
 
 # Module-level config defaults (set by init_group_config)
 _chat_history_limit = 10
@@ -91,6 +92,9 @@ from chatter_guild_profile import (
 )
 from chatter_db import (
     get_character_info_by_name,
+    mark_held_follow_up,
+    party_chain_state,
+    settle_held_follow_up,
     get_character_location,
     get_group_location,
     is_player_online,
@@ -100,7 +104,10 @@ from chatter_location_topics import (
     location_topic_for,
     roll_location_topic,
 )
-from chatter_party_gate import should_defer_party_generation
+from chatter_party_gate import (
+    reserve_party_sequence,
+    should_defer_party_generation,
+)
 from chatter_player_context import player_context_text
 from chatter_mode import (
     build_player_chat_guidance,
@@ -152,9 +159,9 @@ from chatter_group_state import (
     _generate_farewell,
     _has_recent_event,
     _mark_event,
-    _store_chat,
     _get_recent_chat,
     format_chat_history,
+    format_exchange_lead,
     get_group_members,
     get_group_player_name,
     get_group_roster,
@@ -928,7 +935,7 @@ def process_group_event(db, client, config, event):
 
         # 5. Insert message for delivery via party
         emote = parsed.get('emote')
-        insert_chat_message(
+        greeting_id = insert_chat_message(
             db, bot_guid, bot_name, message,
             channel='party', delay_seconds=0,
             event_id=event_id, emote=emote,
@@ -938,18 +945,19 @@ def process_group_event(db, client, config, event):
             delivery_reason='bot_group_join',
         )
 
-        # 6. Store in chat history
-        _store_chat(
-            db, group_id, bot_guid,
-            bot_name, True, message
-        )
-
         # 7. Have existing bot welcome the newcomer
-        _welcome_from_existing_bot(
-            db, client, config, group_id,
-            bot_guid, bot_name,
-            mode, event_id
-        )
+        # (held until the greeting was heard)
+        join_tail = None
+        if greeting_id:
+            join_tail = _ChainLine(
+                greeting_id, 0, bot_name, message,
+            )
+            join_tail = _welcome_from_existing_bot(
+                db, client, config, group_id,
+                bot_guid, bot_name,
+                mode, event_id,
+                antecedent=join_tail,
+            ) or join_tail
 
         # 7b. Maybe comment on group composition
         try:
@@ -961,6 +969,7 @@ def process_group_event(db, client, config, event):
                 player_guid=extra_data.get('player_guid'),
                 bot_guids=(bot_guid,),
                 speaker_role=bot_role,
+                antecedent=join_tail,
             )
         except Exception as e:
             logger.error(
@@ -1096,6 +1105,10 @@ def process_group_join_batch_event(
     greeted_bots = []
     last_bot = None
     last_delay = 0
+    # Party greetings of one batch read each other: each later one
+    # is held behind the previous one and spoken only after the
+    # group heard it (BG arrival rallies do not read each other).
+    chain = []
 
     # Resolve player zone/map BEFORE the per-bot loop
     # so pz/pm are available for greeting prompts.
@@ -1333,6 +1346,9 @@ def process_group_join_batch_event(
                     bot, traits, mode,
                     chat_history=chat_hist,
                     members=members,
+                    exchange_lead=format_exchange_lead(
+                        [(c.speaker, c.text) for c in chain]
+                    ),
                     player_name=player_name,
                     group_size=len(bots_raw) + 1,
                     speaker_talent_context=speaker_talent,
@@ -1394,23 +1410,34 @@ def process_group_join_batch_event(
             emote = parsed.get('emote')
             # The arrival plan fixes the channel independently of which
             # earlier greetings generated successfully.
-            insert_chat_message(
-                db, bot_guid, bot_name, message,
-                channel=greet_channel,
-                delay_seconds=delay,
-                event_id=event_id,
-                emote=emote,
-                config=config,
-                group_id=group_id,
-                delivery_policy='contextual',
-                delivery_reason='bot_group_join_batch',
-            )
-
-            _store_chat(
-                db, group_id, bot_guid,
-                bot_name, True, message
-            )
-
+            if chain:
+                line = _insert_held_follow_up(
+                    db, config, event_id, chain[-1],
+                    bot_guid, bot_name, message,
+                    channel=greet_channel,
+                    emote=emote,
+                    group_id=group_id,
+                    delivery_policy='contextual',
+                    delivery_reason='bot_group_join_batch',
+                )
+                if line:
+                    chain.append(line)
+            else:
+                greeting_id = insert_chat_message(
+                    db, bot_guid, bot_name, message,
+                    channel=greet_channel,
+                    delay_seconds=delay,
+                    event_id=event_id,
+                    emote=emote,
+                    config=config,
+                    group_id=group_id,
+                    delivery_policy='contextual',
+                    delivery_reason='bot_group_join_batch',
+                )
+                if greeting_id and not in_bg_arrival:
+                    chain.append(_ChainLine(
+                        greeting_id, 0, bot_name, message,
+                    ))
 
             greeted_bots.append(bot)
             last_bot = {
@@ -1520,13 +1547,14 @@ def process_group_join_batch_event(
             wb = _find_existing_welcomer(
                 db, group_id, new_guids
             )
-            if wb:
-                welcome_delay = last_delay + 3
-                _batch_welcome(
+            if wb and chain:
+                welcome = _batch_welcome(
                     db, client, config, wb,
                     new_names, group_id, mode,
-                    event_id, welcome_delay
+                    event_id, chain,
                 )
+                if welcome:
+                    chain.append(welcome)
 
             # --- ONE composition comment ---
             # Delay after welcome (or last greeting
@@ -1557,6 +1585,7 @@ def process_group_join_batch_event(
                             if isinstance(b, dict)
                         ],
                         speaker_role=last_bot.get('role'),
+                        antecedent=(chain[-1] if chain else None),
                     )
                 except Exception as e:
                     logger.error(
@@ -1615,10 +1644,13 @@ def _find_existing_welcomer(
 def _batch_welcome(
     db, client, config, wb_info,
     new_names, group_id, mode,
-    event_id, delay
+    event_id, chain,
 ):
     """Generate a welcome message from an existing
     bot addressed to the whole batch of newcomers.
+
+    chain: the batch greetings it answers, in order; the welcome
+    is held behind the last one. Returns its _ChainLine or None.
     """
     wb_guid = wb_info['guid']
     wb_name = wb_info['name']
@@ -1664,6 +1696,9 @@ def _batch_welcome(
         wb, wb_traits, new_names, mode,
         chat_history=chat_hist,
         members=members,
+        exchange_lead=format_exchange_lead(
+            [(c.speaker, c.text) for c in chain]
+        ),
         speaker_talent_context=speaker_talent,
         stored_tone=wb_tone,
     )
@@ -1695,23 +1730,14 @@ def _batch_welcome(
     msg = shorten_chat_message(msg)
 
 
-    emote = parsed.get('emote')
-    insert_chat_message(
-        db, wb_guid, wb_name, msg,
+    return _insert_held_follow_up(
+        db, config, event_id, chain[-1],
+        wb_guid, wb_name, msg,
         channel='party',
-        delay_seconds=delay,
-        event_id=event_id,
-        sequence=1,
-        emote=emote,
-        config=config,
+        emote=parsed.get('emote'),
         group_id=group_id,
         delivery_policy='contextual',
         delivery_reason='bot_group_join',
-    )
-
-    _store_chat(
-        db, group_id, wb_guid,
-        wb_name, True, msg
     )
 
 
@@ -2236,7 +2262,7 @@ def process_group_player_msg_event(
             ),
             responsive=True,
         )
-        insert_chat_message(
+        first_reply_id = insert_chat_message(
             db, bot_guid, bot_name, message,
             channel='party',
             delay_seconds=reply_delay,
@@ -2247,15 +2273,12 @@ def process_group_player_msg_event(
             delivery_reason='bot_group_player_msg',
         )
 
-        _store_chat(
-            db, group_id, bot_guid,
-            bot_name, True,
-            message or f"[performed /{emote}]",
-        )
-
         # Second bot chance — MUTUAL EXCLUSION:
         # skip if conversation path was used
-        if not used_conversation and not brief_casual:
+        # An emote-only first reply is not seen by the whole
+        # party, so there is nothing for a second bot to answer.
+        if (not used_conversation and not brief_casual
+                and first_reply_id and message):
             second_chance = int(config.get(
                 'LLMChatter.GroupChatter'
                 '.PlayerMsgSecondBotChance',
@@ -2271,6 +2294,9 @@ def process_group_player_msg_event(
                         bot_guid, player_name,
                         player_message, mode,
                         event_id,
+                        antecedent=_ChainLine(
+                            first_reply_id, 0, bot_name, message,
+                        ),
                         link_context=link_context,
                         items_info=items_info,
                         bg_context=extra_data,
@@ -2429,11 +2455,12 @@ def _try_second_bot_response(
     first_bot_guid, player_name,
     player_message, mode, event_id,
     link_context="", items_info=None,
-    bg_context=None,
+    bg_context=None, antecedent=None,
 ):
     """Maybe generate a second bot response to a
     player message, for more natural group feel.
-    Uses a different bot with a 5s stagger.
+    It follows the first bot's reply (antecedent) in the
+    same exchange, held until the group heard that reply.
     """
     second = get_other_group_bot(
         db, group_id, first_bot_guid
@@ -2481,7 +2508,8 @@ def _try_second_bot_response(
         'travel_state': bot2_travel_state,
     }
 
-    # Get updated history (includes first bot's msg)
+    # Heard history only; the first reply is still queued
+    # and comes in as this reply's exchange lead.
     history = _get_recent_chat(db, group_id)
     chat_hist = format_chat_history(history)
     members = get_group_members(db, group_id)
@@ -2515,6 +2543,9 @@ def _try_second_bot_response(
         bot2, bot2_traits, player_name,
         player_message, mode,
         chat_history=chat_hist,
+        exchange_lead=format_exchange_lead(
+            [(antecedent.speaker, antecedent.text)]
+        ),
         bg_context=bg_context,
         members=members,
         link_context=link_context,
@@ -2572,41 +2603,85 @@ def _try_second_bot_response(
     msg2 = shorten_chat_message(msg2)
 
 
-    emote = parsed.get('emote')
-    bot2_delay = calculate_dynamic_delay(
-        len(msg2), config,
-        prev_message_length=len(
-            player_message
-        ),
-        responsive=True,
-    ) + 2  # offset after first bot
-    insert_chat_message(
-        db, bot2_guid, bot2_name, msg2,
+    _insert_held_follow_up(
+        db, config, event_id, antecedent,
+        bot2_guid, bot2_name, msg2,
         channel='party',
-        delay_seconds=bot2_delay,
-        event_id=event_id, sequence=1,
-        emote=emote,
-        config=config,
+        emote=parsed.get('emote'),
         group_id=group_id,
         delivery_policy='responsive',
         delivery_reason='bot_group_player_msg',
     )
 
-    _store_chat(
-        db, group_id, bot2_guid,
-        bot2_name, True, msg2
+
+class _ChainLine(NamedTuple):
+    """A queued party line a later line of the same event answers."""
+    message_id: int
+    sequence: int
+    speaker: str
+    text: str
+
+
+def _follow_up_delay_seconds(config) -> int:
+    """Seconds between a heard line and the held line answering it;
+    C++ draws from the same LLMChatter.GroupChatter.FollowUpDelay*
+    range when it releases the follow-up itself."""
+    def _seconds(key, default):
+        try:
+            return max(1, min(60, int(config.get(key, default))))
+        except (TypeError, ValueError):
+            return default
+    low = _seconds(
+        'LLMChatter.GroupChatter.FollowUpDelayMinSeconds', 3)
+    high = _seconds(
+        'LLMChatter.GroupChatter.FollowUpDelayMaxSeconds', 6)
+    return random.randint(low, max(low, high))
+
+
+def _insert_held_follow_up(
+    db, config, event_id, antecedent,
+    bot_guid, bot_name, text, **insert_kwargs,
+):
+    """Queue a line that answers antecedent (same event), held.
+
+    It has no deliver_at until the group heard the antecedent: C++
+    releases it then (or cancels it when the antecedent was dropped
+    or reached only part of the group). If that already happened
+    before this insert, it is settled here. Returns a _ChainLine for
+    the new row, or None when nothing was queued.
+    """
+    sequence = antecedent.sequence + 1
+    mark_held_follow_up(db, event_id, sequence)
+    message_id = insert_chat_message(
+        db, bot_guid, bot_name, text,
+        delay_seconds=0,
+        event_id=event_id, sequence=sequence,
+        config=config, held=True,
+        **insert_kwargs,
     )
+    if not message_id:
+        return None
+    settle_held_follow_up(
+        db, message_id,
+        party_chain_state(
+            db, antecedent.message_id, event_id, antecedent.sequence,
+        ),
+        _follow_up_delay_seconds(config),
+        'antecedent_not_heard',
+    )
+    return _ChainLine(message_id, sequence, bot_name, text)
 
 
 def _welcome_from_existing_bot(
     db, client, config, group_id,
     new_bot_guid, new_bot_name,
-    mode, event_id
+    mode, event_id, antecedent,
 ):
     """Have an existing bot welcome a new group
     member. Finds a bot already in the group and
-    generates a welcome message with a 5s delay
-    (staggered after the 2s greeting).
+    generates a welcome that answers the newcomer's
+    greeting (antecedent). The welcome is held and
+    spoken only after the group heard the greeting.
     """
     other = get_other_group_bot(
         db, group_id, new_bot_guid
@@ -2659,6 +2734,9 @@ def _welcome_from_existing_bot(
         wb, wb_traits, new_bot_name, mode,
         chat_history=chat_hist,
         members=members,
+        exchange_lead=format_exchange_lead(
+            [(antecedent.speaker, antecedent.text)]
+        ),
         speaker_talent_context=speaker_talent,
         stored_tone=wb_tone,
     )
@@ -2690,22 +2768,14 @@ def _welcome_from_existing_bot(
     msg = shorten_chat_message(msg)
 
 
-    # Insert with 5s delay (greeting is at 2s)
-    emote = parsed.get('emote')
-    insert_chat_message(
-        db, wb_guid, wb_name, msg,
-        channel='party', delay_seconds=5,
-        event_id=event_id, sequence=1,
-        emote=emote,
-        config=config,
+    return _insert_held_follow_up(
+        db, config, event_id, antecedent,
+        wb_guid, wb_name, msg,
+        channel='party',
+        emote=parsed.get('emote'),
         group_id=group_id,
         delivery_policy='contextual',
         delivery_reason='bot_group_join',
-    )
-
-    _store_chat(
-        db, group_id, wb_guid,
-        wb_name, True, msg
     )
 
 
@@ -2913,11 +2983,16 @@ def _maybe_comment_on_composition(
     player_guid=0,
     bot_guids=(),
     speaker_role=None,
+    antecedent=None,
 ):
     """Optionally generate a composition comment
     after the bot joins a group. Chance controlled
     by CompositionCommentChance config (default 10%).
     Only fires if group has 2+ bots.
+
+    antecedent: the last line of the join exchange (_ChainLine);
+    the comment is then held behind it so it never lands in the
+    middle of the greetings.
 
     player_guid / bot_guids: the event's player and
     joining bots, checked against the current roster.
@@ -2977,6 +3052,17 @@ def _maybe_comment_on_composition(
 
 
     emote = parsed.get('emote')
+    if antecedent:
+        _insert_held_follow_up(
+            db, config, event_id, antecedent,
+            bot['guid'], bot['name'], msg,
+            channel='party',
+            emote=emote,
+            group_id=group_id,
+            delivery_policy='filler',
+            delivery_reason='group_composition',
+        )
+        return
     insert_chat_message(
         db, bot['guid'], bot['name'], msg,
         channel='party',
@@ -2989,10 +3075,6 @@ def _maybe_comment_on_composition(
         delivery_reason='group_composition',
     )
 
-    _store_chat(
-        db, group_id, bot['guid'],
-        bot['name'], True, msg
-    )
 
 
 
@@ -4748,10 +4830,6 @@ def _idle_single_statement(
             delivery_reason='group_idle',
         )
 
-        _store_chat(
-            db, group_id, bot_guid,
-            bot_name, True, message
-        )
         # Adopted into the thread only once delivered.
         record_idle_exchange(
             thread_turn, response, [bot_name], [message_id],
@@ -5116,11 +5194,12 @@ def _idle_conversation(
             messages, label='group_idle_conv'
         )
 
-        # Insert messages with staggered delivery
+        # Prepare the lines with staggered delays, then
+        # reserve the whole exchange at once so its lines
+        # keep their order and never share a due time.
         cumulative_delay = 2.0
         prev_len = 0
-        queued_ids = []
-        queued_speakers = []
+        prepared = []
 
         for seq, msg in enumerate(messages):
             msg_text = msg['message']
@@ -5154,25 +5233,36 @@ def _idle_conversation(
                 )
                 cumulative_delay += delay
 
+            prepared.append((
+                seq, msg, speaker_guid, text,
+                int(cumulative_delay),
+            ))
+            prev_len = len(text)
+
+        slots = reserve_party_sequence(
+            db, config, group_id,
+            [line[4] for line in prepared],
+            policy='filler', reason='group_idle_conv',
+        )
+        queued_ids = []
+        queued_speakers = []
+        for (seq, msg, speaker_guid, text, delay), slot in zip(
+            prepared, slots
+        ):
             queued_ids.append(insert_chat_message(
                 db, speaker_guid, msg['name'],
                 text, channel='party',
-                delay_seconds=int(cumulative_delay),
+                delay_seconds=delay,
                 event_id=None, sequence=seq,
                 emote=msg.get('emote'),
                 config=config,
                 group_id=group_id,
                 delivery_policy='filler',
                 delivery_reason='group_idle_conv',
+                reserved_slot=slot,
             ))
             queued_speakers.append(msg['name'])
 
-            _store_chat(
-                db, group_id, speaker_guid,
-                msg['name'], True, text
-            )
-
-            prev_len = len(text)
 
         # Adopted into the thread only once every queued
         # line was delivered, and only if no line the
@@ -5652,10 +5742,6 @@ def check_bot_questions(db, client, config):
             delivery_reason='group_bot_question',
         )
 
-        _store_chat(
-            db, group_id, bot_guid,
-            bot_name, True, message
-        )
 
         with _bot_question_lock:
             _last_bot_question[group_id] = now

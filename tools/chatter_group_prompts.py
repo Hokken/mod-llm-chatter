@@ -298,6 +298,7 @@ def _append_bots_with_rp(
 def build_bot_greeting_prompt(
     bot, traits, mode,
     chat_history="", members=None,
+    exchange_lead="",
     player_name="", group_size=0,
     allow_action=True,
     speaker_talent_context=None,
@@ -476,6 +477,10 @@ def build_bot_greeting_prompt(
             )
     if chat_history:
         prompt += f"{chat_history}\n"
+    # Lines this reply directly follows in its own exchange
+    # (queued, not yet heard: never part of chat_history).
+    if exchange_lead:
+        prompt += f"{exchange_lead}\n"
 
     # Reunion mode: inject memories if available
     is_reunion = bool(
@@ -633,6 +638,7 @@ def build_bot_greeting_prompt(
 def build_bot_welcome_prompt(
     bot, traits, new_bot_name, mode,
     chat_history="", members=None,
+    exchange_lead="",
     allow_action=True,
     speaker_talent_context=None,
     stored_tone=None,
@@ -708,6 +714,10 @@ def build_bot_welcome_prompt(
             )
     if chat_history:
         prompt += f"{chat_history}\n"
+    # Lines this reply directly follows in its own exchange
+    # (queued, not yet heard: never part of chat_history).
+    if exchange_lead:
+        prompt += f"{exchange_lead}\n"
 
     # Welcomes should be short — multiple bots may
     # welcome at once during rapid invites
@@ -756,6 +766,7 @@ def build_bot_welcome_prompt(
 def build_batch_welcome_prompt(
     bot, traits, new_bot_names, mode,
     chat_history="", members=None,
+    exchange_lead="",
     allow_action=True,
     speaker_talent_context=None,
     stored_tone=None,
@@ -840,6 +851,10 @@ def build_batch_welcome_prompt(
             )
     if chat_history:
         prompt += f"{chat_history}\n"
+    # Lines this reply directly follows in its own exchange
+    # (queued, not yet heard: never part of chat_history).
+    if exchange_lead:
+        prompt += f"{exchange_lead}\n"
 
     # Short welcome hint
     roll = random.random()
@@ -2515,6 +2530,7 @@ def build_spell_cast_reaction_prompt(
 def build_player_response_prompt(
     bot, traits, player_name, player_message, mode,
     chat_history="", members=None, item_context="",
+    exchange_lead="",
     allow_action=True, link_context="",
     speaker_talent_context=None,
     target_talent_context=None,
@@ -2638,6 +2654,10 @@ def build_player_response_prompt(
             )
     if chat_history:
         rp_context += f"{chat_history}"
+    # Lines this reply directly follows in its own exchange
+    # (queued, not yet heard: never part of chat_history).
+    if exchange_lead:
+        rp_context += f"{exchange_lead}\n"
     if travel_context:
         rp_context += (
             f"\n{travel_context}"

@@ -79,6 +79,10 @@ public:
     uint32 _partyGateContextualMinGapSeconds;
     uint32 _partyGateResponsiveMinGapSeconds;
     uint32 _partyGateUrgentMinGapSeconds;
+    // Delay of a held party follow-up (a welcome or second
+    // reply) after the line it answers was heard.
+    uint32 _groupFollowUpDelayMin{3};
+    uint32 _groupFollowUpDelayMax{6};
 
     // Event system settings
     bool _useEventSystem;

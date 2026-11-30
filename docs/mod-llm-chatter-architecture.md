@@ -586,6 +586,67 @@ protections remain separate and continue to run. In particular,
 `SendAddonMessage` protocol prefixes do not belong in this denylist because
 their `LANG_ADDON` traffic is already rejected globally.
 
+### Party history is heard speech
+
+`llm_group_chat_history` feeds every party prompt's "Recent party chat"
+block, so it holds only what the whole party actually heard, stamped
+with when it was heard:
+
+- **Writers (C++ only)**, all through `RecordGroupHistoryLine()` in
+  `LLMChatterGroup.cpp`, which sets `created_at` explicitly (the INSERT
+  is async):
+  - queued bot lines: `LLMChatterDelivery.cpp` after a successful send of
+    a group-chatter row (plus the BG arrival greeting);
+  - pre-cached instant lines: `RecordCachedChatHistory()`;
+  - the player's own party lines, in the party chat hook.
+
+  The bridge never writes queued lines there.
+- **Audience**: a line is recorded under a group only when its audience
+  covers every in-world member of that group (`IsGroupWideAudience`).
+  For a bot line, that group is the bot's current group or, in a BG, its
+  original party. Party chat inside a raid reaches one subgroup, so it
+  is recorded only when the whole group is in that subgroup.
+  Subgroup-private and partial-audience lines stay out of the shared
+  history. The pure rules live in `LLMChatterHeardAudience.h`, which has
+  a standalone test (`tools/tests/cpp/test_heard_audience.cpp`).
+- **Spoken text only**: with `ActionAsEmote` on, a free-text action and an
+  emote-only send are local text emotes, so neither is recorded and
+  neither counts as heard. Exchange leads strip a leading `*action*`
+  the same way.
+- **Attribution on the row**: when delivery finalizes a sent
+  group-chatter row, it keeps the row's `group_id` only if that whole
+  group heard it, and clears it otherwise. Group awareness, which reads
+  delivered rows by group, therefore follows the same attribution.
+- **Order**: readers order by `created_at, id`. Within one second, ties
+  fall back to insertion order.
+- **Replies within one exchange**: a line that answers a line its own
+  producer just queued goes in **held** (no `deliver_at`) on the same
+  event at `sequence + 1`. This covers a welcome after a join greeting,
+  each greeting of a group join after the previous one, a batch
+  welcome, a composition comment, and a second bot's reply after the
+  first. Its prompt gets the earlier line(s) as a separate exchange lead
+  (`format_exchange_lead`), never as history.
+  - After the earlier line is sent, delivery records on the event whether
+    the whole group heard it (`party_chain_heard_<sequence>`). It then
+    releases the held line after
+    `GroupChatter.FollowUpDelayMin/MaxSeconds`, or cancels it.
+  - A drop cancels it too (`FinalizeDroppedMessage`).
+  - Before any effect (facing, action, emote, speech), a held follow-up
+    is dropped as `audience_changed` if its speaker no longer reaches the
+    whole group it was written for, for example after changing group or
+    raid subgroup once the line was released. The bridge marks each held
+    follow-up on its event (`party_chain_held_<sequence>`) before
+    queueing it, and only marked rows are bound this way. An ordinary
+    reply, such as a second addressed bot answering the player inside
+    their raid subgroup, keeps its own delivery rules (and stays out of
+    the shared history).
+  - The bridge settles a follow-up inserted after the earlier line was
+    already final (`settle_held_follow_up`), and its cleanup cancels held
+    rows whose earlier line was dropped or is gone.
+- **Deployment**: the bridge and worldserver change together. Stop the
+  bridge, build, restart the worldserver (startup clears this table and
+  every undelivered row), then start the bridge.
+
 ### Player-chat history windows
 
 Party and General retain separate recent-line windows for prompt context.
@@ -1067,10 +1128,12 @@ share one global scheduler.
 - when `LLMChatter.PrioritySystem.Enable = 1` and
   `LLMChatter.PrioritySystem.DeliveryOrderEnable = 1`, delivery joins
   back to `llm_chatter_events` and orders by:
-  `COALESCE(e.priority, 0) DESC, m.deliver_at ASC`
+  `COALESCE(e.priority, 0) DESC, m.deliver_at ASC, m.id ASC`
 - ambient rows with `event_id = NULL` therefore remain lowest priority
 - when the delivery-order feature is disabled, fallback order remains
-  `deliver_at ASC`
+  `deliver_at ASC, id ASC`
+- `id` breaks ties between rows due in the same second, so lines of
+  one exchange stay in insertion (sequence) order
 - `delivered = 1` means the row was consumed, not necessarily spoken;
   `drop_reason IS NULL` distinguishes successful delivery from a drop
 - directed rows carry optional player, bot, or NPC addressee IDs used for
@@ -1119,6 +1182,17 @@ Party-channel messages use a DB-backed pacing table,
 - Python-generated party messages reserve delivery slots through
   `tools/chatter_party_gate.py` before inserting into
   `llm_chatter_messages`.
+- Multi-line filler exchanges (idle, nearby-object, screenshot and
+  emote-observer conversations) reserve all their lines at once with
+  `reserve_party_sequence()` and pass each `PartySlot` to
+  `insert_chat_message(reserved_slot=...)`, which stores the reserved
+  epoch as `deliver_at` and skips the per-line reservation. The lines
+  keep their order and natural spacing on distinct seconds, compressed
+  so the exchange ends by `MaxFillerDelaySeconds` and no later than
+  line-by-line reservations would have (so responsive replies never
+  wait longer), with `SequenceMinLineGapSeconds` between lines.
+  Reserving line by line instead clamped the tail of a long exchange
+  onto one second, where it could be spoken out of order.
 - Final party rows carry `group_id`, `delivery_policy`, and
   `delivery_reason` so delivery can refresh the same pacing state when
   the line actually appears in game.
@@ -1300,6 +1374,7 @@ Line counts are approximate non-blank lines.
 | `src/LLMChatterGroupAwareness.h` | ~60 | Group awareness API used by `LLMChatterGroupJoin.cpp` (hooks), `LLMChatterProximity.cpp` (payloads) and `LLMChatterDelivery.cpp` (guard) |
 | `src/LLMChatterSceneClosure.h` | ~80 | Pure closed-proximity-scene set and the row-in-closed-scene decision; standard-library only, tested in `tools/tests/cpp/test_group_guard.cpp` |
 | `src/LLMChatterGroupGuard.h` | ~160 | Pure speaker group guard: `extra_data` reader, comparison, fingerprint and the event-row `group_drop_seq` check (`RowFollowsGroupDrop`); standard-library only, with a standalone test (`tools/tests/cpp/test_group_guard.cpp`) |
+| `src/LLMChatterHeardAudience.h` | ~90 | Pure "who heard a party line" rules: target group (current or original party), whole-group coverage including raid subgroups, spoken-text-only; standard-library only, with a standalone test (`tools/tests/cpp/test_heard_audience.cpp`) |
 | `src/LLMChatterBotSource.h` | ~75 | Pure General/Guild speaker policy: GUID-unique registry merge (`AppendUniqueBot`) and the speaker rule (`ClassifySpeaker`, `SpeakerDropReason`); standard-library only, with a standalone test (`tools/tests/cpp/test_bot_source.cpp`) |
 | `src/LLMChatterGroupEmote.cpp` | ~810 | Emote reaction system: delayed bot/creature mirror events, emote static data, grouped and ungrouped playerbot mirroring, creature mirroring, observer reactions, and cooldown eviction |
 | `src/LLMChatterGroupQuest.cpp` | 480 | Quest accept batching: `FlushQuestAcceptBatches()`, `LLMChatterCreatureScript` (AllCreatureScript: `CanCreatureQuestAccept` with debounce/immediate paths) |
@@ -2488,7 +2563,7 @@ Generation failures do not reassign later greetings to another channel.
 | `llm_party_chat_pacing` | Python (bridge) + C++ direct sends | Python + C++ | Per-group party-chat pacing state (reservation endpoint, policy activity) |
 | `llm_group_cached_responses` | Python | C++ | Instant reaction pre-cache |
 | `llm_group_bot_traits` | Python + C++ travel refresh | Python | Group traits/state, location, and live travel context |
-| `llm_group_chat_history` | Python | Python | Group anti-repetition history |
+| `llm_group_chat_history` | C++ (on delivery / player chat) | Python | Party prompt history: only lines the whole group heard, stamped when heard |
 | `llm_general_chat_history` | C++/Python read path | Python/C++ | General-channel history |
 | `llm_guild_chat_sessions` | C++ + Python | Python + C++ | Per-login Guild session, turn counter and compact interaction summary |
 | `llm_guild_session_history` | C++/Python | Python | Visible Guild transcript copied into every active session for that Guild |

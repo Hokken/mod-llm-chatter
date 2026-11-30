@@ -64,6 +64,7 @@ from chatter_db import (
 )
 from chatter_party_gate import (
     defer_event_for_party_gate,
+    reserve_party_sequence,
     should_defer_party_generation,
 )
 from chatter_constants import (
@@ -78,7 +79,6 @@ from chatter_llm import call_llm
 from chatter_group_state import (
     _has_recent_event,
     _mark_event,
-    _store_chat,
     _get_recent_chat,
     format_chat_history,
     get_group_members,
@@ -2201,14 +2201,6 @@ def process_group_zone_transition_event(
             _mark_event(db, event_id, 'skipped')
             return False
 
-        message = result['message']
-
-
-        _store_chat(
-            db, group_id, bot_guid,
-            bot_name, True, message
-        )
-
         # Memory: ambient on zone transition
         try:
             ambient_chance = int(config.get(
@@ -3265,6 +3257,7 @@ def _nearby_object_conversation(
     )
     cumulative_delay = 2.0
     prev_len = 0
+    prepared = []
     for seq, msg in enumerate(messages):
         msg_text = msg['message']
         text = strip_speaker_prefix(
@@ -3292,22 +3285,33 @@ def _nearby_object_conversation(
             )
             cumulative_delay += delay
 
+        prepared.append(
+            (seq, msg, speaker_guid, text, cumulative_delay)
+        )
+        prev_len = len(text)
+
+    # One reservation for the whole exchange keeps its
+    # lines in order and on distinct due times.
+    slots = reserve_party_sequence(
+        db, config, group_id,
+        [line[4] for line in prepared],
+        policy='filler', reason='bot_group_nearby_object',
+    )
+    for (seq, msg, speaker_guid, text, delay), slot in zip(
+        prepared, slots
+    ):
         insert_chat_message(
             db, speaker_guid, msg['name'],
             text, channel='party',
-            delay_seconds=cumulative_delay,
+            delay_seconds=delay,
             event_id=event_id, sequence=seq,
             emote=msg.get('emote'),
             config=config,
             group_id=group_id,
             delivery_policy='filler',
             delivery_reason='bot_group_nearby_object',
+            reserved_slot=slot,
         )
-        _store_chat(
-            db, group_id, speaker_guid,
-            msg['name'], True, text,
-        )
-        prev_len = len(text)
 
     _mark_event(db, event_id, 'completed')
     return True
@@ -3717,11 +3721,6 @@ def execute_player_msg_conversation(
             delivery_policy='responsive',
             delivery_reason='bot_group_player_msg',
         )
-        _store_chat(
-            db, group_id, speaker_guid,
-            name, True,
-            text or f"[performed /{emote}]",
-        )
 
     return True
 
@@ -3865,10 +3864,6 @@ def _quest_conversation_deliver(
             group_id=group_id,
             delivery_policy='contextual',
             delivery_reason='quest_conversation',
-        )
-        _store_chat(
-            db, group_id, speaker_guid,
-            msg['name'], True, text,
         )
         prev_len = len(text)
 

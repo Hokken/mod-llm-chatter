@@ -17,7 +17,11 @@ import random
 import re
 from typing import Dict, List, Optional
 
-from chatter_db import insert_chat_message
+from chatter_db import (
+    insert_chat_message,
+    message_delivery_state,
+    settle_held_follow_up,
+)
 from chatter_guild import (
     _participant_identity_lines,
     _query_speaker,
@@ -439,29 +443,6 @@ def _meet_follow_up_text(
     return messages[0]['message'] if messages else ''
 
 
-def _greeting_state(db, greeting_id: int) -> str:
-    """'pending' until delivery has finished with the greeting row, then
-    'spoken' or 'dropped'."""
-    cursor = db.cursor()
-    cursor.execute(
-        "SELECT delivered, delivered_at, drop_reason "
-        "FROM llm_chatter_messages WHERE id = %s",
-        (greeting_id,),
-    )
-    row = cursor.fetchone()
-    if not row:
-        return 'dropped'
-    if isinstance(row, dict):
-        delivered = row.get('delivered')
-        delivered_at = row.get('delivered_at')
-        drop_reason = row.get('drop_reason')
-    else:
-        delivered, delivered_at, drop_reason = row[0], row[1], row[2]
-    if not delivered or delivered_at is None:
-        return 'pending'
-    return 'dropped' if drop_reason else 'spoken'
-
-
 def settle_follow_up(
     db, follow_up_id: int, greeting_id: int, config: Optional[Dict] = None,
 ) -> str:
@@ -473,23 +454,12 @@ def settle_follow_up(
     If this fails, the row simply stays held and the world scan's sweep
     cancels it. Returns the greeting state seen.
     """
-    state = _greeting_state(db, greeting_id)
-    cursor = db.cursor()
-    if state == 'spoken':
-        cursor.execute(
-            "UPDATE llm_chatter_messages "
-            "SET deliver_at = DATE_ADD(NOW(), INTERVAL %s SECOND) "
-            "WHERE id = %s AND delivered = 0 AND deliver_at IS NULL",
-            (random.randint(*_follow_up_delay(config)), follow_up_id),
-        )
-    elif state == 'dropped':
-        cursor.execute(
-            "UPDATE llm_chatter_messages "
-            "SET delivered = 1, delivered_at = NOW(), drop_reason = %s "
-            "WHERE id = %s AND delivered = 0 AND deliver_at IS NULL",
-            (FOLLOW_UP_DROP_REASON, follow_up_id),
-        )
-    db.commit()
+    state = message_delivery_state(db, greeting_id)
+    settle_held_follow_up(
+        db, follow_up_id, state,
+        random.randint(*_follow_up_delay(config)),
+        FOLLOW_UP_DROP_REASON,
+    )
     return state
 
 

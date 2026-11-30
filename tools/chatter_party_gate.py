@@ -7,10 +7,21 @@ only choose a policy and reason, while this layer handles scheduling.
 
 import logging
 import math
-from typing import Optional
+from typing import List, NamedTuple, Optional, Sequence, Tuple
 
 
 logger = logging.getLogger(__name__)
+
+
+class PartySlot(NamedTuple):
+    """One reserved party line.
+
+    epoch is the absolute due time (DB clock, whole seconds) when the
+    gate reserved it; None means the gate was skipped and delay is
+    relative to the INSERT's NOW().
+    """
+    epoch: Optional[int]
+    delay: int
 
 POLICY_BYPASS = 'bypass'
 POLICY_RESPONSIVE = 'responsive'
@@ -234,35 +245,140 @@ def defer_event_for_party_gate(
         )
 
 
-def reserve_party_slot(
+def _max_filler_delay(config: dict) -> int:
+    return _int_config(
+        config,
+        'LLMChatter.PartyGate.MaxFillerDelaySeconds',
+        45,
+        maximum=300,
+    )
+
+
+def _sequence_min_gap(config: dict) -> int:
+    return _int_config(
+        config,
+        'LLMChatter.PartyGate.SequenceMinLineGapSeconds',
+        4,
+        minimum=1,
+        maximum=60,
+    )
+
+
+def _per_line_end(
+    now_ts: int,
+    next_ts: float,
+    delays: Sequence[float],
+    gap: int,
+    limit: int,
+) -> int:
+    """Where the last filler line would land if every line took its
+    own gate slot (the gap between lines, capped at limit)."""
+    pending = float(next_ts)
+    due = now_ts
+    for delay in delays:
+        due = int(math.ceil(
+            min(max(now_ts + delay, pending), limit)
+        ))
+        pending = max(pending, due + gap)
+    return due
+
+
+def schedule_party_sequence(
+    now_ts: int,
+    next_ts: float,
+    delays: Sequence[float],
+    policy: str,
+    config: dict,
+) -> Tuple[List[int], int]:
+    """Place the lines of one party sequence; no DB access.
+
+    Returns (due epochs, new next_available epoch), whole seconds.
+    Lines are strictly increasing in time. A filler sequence ends at
+    or before both now + MaxFillerDelaySeconds and the point where
+    line-by-line reservations would have ended, whenever that fits
+    with one second per line, so later responsive replies never wait
+    longer than they did before sequences were reserved as one.
+    Precedence when not everything fits: strict order, then the cap,
+    then the minimum line gap, then the gate wait, then the natural
+    spacing of the requested delays.
+    """
+    policy = normalize_policy(policy)
+    gap = gap_for_policy(config, policy)
+    now_ts = int(now_ts)
+    delays = [max(0.0, float(d or 0)) for d in delays]
+    count = len(delays)
+    first = delays[0]
+
+    start = now_ts + first
+    if policy not in {POLICY_BYPASS, POLICY_URGENT}:
+        start = max(start, float(next_ts))
+
+    limit = None
+    line_gap = _sequence_min_gap(config)
+    if policy == POLICY_FILLER:
+        cap = _max_filler_delay(config)
+        limit = now_ts + cap
+        if count > 1:
+            # End no later than reserving line by line would have
+            # (the filler cap, or earlier), so the gate frees up
+            # no later than it used to for responsive replies.
+            limit = min(limit, _per_line_end(
+                now_ts, next_ts, delays, gap, limit))
+            # Shrink the gap before giving up the cap, then pull
+            # the start early enough to leave room for every gap.
+            line_gap = max(
+                1, min(line_gap, (limit - now_ts) // (count - 1))
+            )
+            start = min(start, limit - line_gap * (count - 1))
+            start = max(start, now_ts)
+        else:
+            start = min(start, limit)
+
+    times = [int(math.ceil(start))]
+    if count > 1:
+        offsets = [max(0.0, d - first) for d in delays]
+        span = offsets[-1]
+        scale = 1.0
+        if limit is not None and span > 0:
+            scale = min(1.0, max(0.0, limit - times[0]) / span)
+        for index in range(1, count):
+            due = int(round(times[0] + offsets[index] * scale))
+            due = max(due, times[-1] + line_gap)
+            if limit is not None:
+                # Keep room for the gaps of the lines still to come.
+                due = min(
+                    due, limit - line_gap * (count - 1 - index)
+                )
+            due = max(due, times[-1] + 1)
+            times.append(due)
+
+    next_available = int(math.ceil(max(float(next_ts), times[-1] + gap)))
+    return times, next_available
+
+
+def _strictly_increasing_delays(delays: Sequence[float]) -> List[int]:
+    result = []
+    for delay in delays:
+        value = max(0, int(math.ceil(float(delay or 0))))
+        if result:
+            value = max(value, result[-1] + 1)
+        result.append(value)
+    return result
+
+
+def _reserve(
     db,
     config: dict,
     group_id: int,
-    requested_delay: float,
-    policy: Optional[str] = None,
-    reason: Optional[str] = None,
-) -> int:
-    """Reserve the next visible party-chat slot for a group.
+    delays: Sequence[float],
+    policy: str,
+    reason: str,
+) -> Optional[Tuple[int, List[int]]]:
+    """Lock the group's pacing row and reserve every line.
 
-    Returns the adjusted delay in whole seconds. The reservation is kept
-    short and happens after LLM generation, never while a provider call is
-    in flight.
+    Returns (now epoch, due epochs), or None when the reservation
+    failed and the caller must fall back to the requested delays.
     """
-    if not gate_enabled(config):
-        return max(0, int(math.ceil(float(requested_delay or 0))))
-
-    try:
-        group_id = int(group_id or 0)
-    except (TypeError, ValueError):
-        group_id = 0
-    if not group_id:
-        return max(0, int(math.ceil(float(requested_delay or 0))))
-
-    requested_delay = max(0, float(requested_delay or 0))
-    policy = normalize_policy(policy or policy_for_reason(reason))
-    reason = _sanitize_reason(reason)
-    gap = gap_for_policy(config, policy)
-
     cursor = db.cursor(dictionary=True)
     try:
         cursor.execute("START TRANSACTION")
@@ -280,26 +396,12 @@ def reserve_party_slot(
             FOR UPDATE
         """, (group_id,))
         row = cursor.fetchone() or {}
-        now_ts = float(row.get('now_ts') or 0)
+        now_ts = int(float(row.get('now_ts') or 0))
         next_ts = float(row.get('next_ts') or now_ts)
-        requested_at = now_ts + requested_delay
 
-        if policy in {POLICY_BYPASS, POLICY_URGENT}:
-            scheduled_at = requested_at
-        else:
-            scheduled_at = max(requested_at, next_ts)
-
-        max_delay = None
-        if policy == POLICY_FILLER:
-            max_delay = _int_config(
-                config,
-                'LLMChatter.PartyGate.MaxFillerDelaySeconds',
-                45,
-                maximum=300,
-            )
-            scheduled_at = min(scheduled_at, now_ts + max_delay)
-
-        next_available = max(next_ts, scheduled_at + gap)
+        times, next_available = schedule_party_sequence(
+            now_ts, next_ts, delays, policy, config,
+        )
         cursor.execute("""
             UPDATE llm_party_chat_pacing
             SET next_available_at = FROM_UNIXTIME(%s),
@@ -307,31 +409,27 @@ def reserve_party_slot(
                 last_policy = %s
             WHERE group_id = %s
         """, (
-            int(math.ceil(next_available)),
-            int(math.ceil(scheduled_at)),
+            next_available,
+            times[-1],
             policy,
             group_id,
         ))
         db.commit()
 
-        adjusted = max(0, int(math.ceil(scheduled_at - now_ts)))
         if _debug_enabled(config):
-            extra = (
-                f" max_filler={max_delay}s"
-                if max_delay is not None else ""
-            )
             logger.info(
                 "[PARTY-GATE] reserve group=%s policy=%s "
-                "reason=%s requested=%ss adjusted=%ss gap=%ss%s",
+                "reason=%s lines=%s requested=%s adjusted=%s "
+                "gap=%ss",
                 group_id,
                 policy,
                 reason,
-                int(math.ceil(requested_delay)),
-                adjusted,
-                gap,
-                extra,
+                len(times),
+                [int(math.ceil(d)) for d in delays],
+                [t - now_ts for t in times],
+                gap_for_policy(config, policy),
             )
-        return adjusted
+        return now_ts, times
     except Exception:
         try:
             db.rollback()
@@ -345,6 +443,79 @@ def reserve_party_slot(
             reason,
             exc_info=True,
         )
-        return max(0, int(math.ceil(requested_delay)))
+        return None
     finally:
         cursor.close()
+
+
+def _gate_group_id(config: dict, group_id) -> int:
+    if not gate_enabled(config):
+        return 0
+    try:
+        return int(group_id or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def reserve_party_slot(
+    db,
+    config: dict,
+    group_id: int,
+    requested_delay: float,
+    policy: Optional[str] = None,
+    reason: Optional[str] = None,
+) -> int:
+    """Reserve the next visible party-chat slot for a group.
+
+    Returns the adjusted delay in whole seconds. The reservation is kept
+    short and happens after LLM generation, never while a provider call is
+    in flight.
+    """
+    requested_delay = max(0, float(requested_delay or 0))
+    group_id = _gate_group_id(config, group_id)
+    if not group_id:
+        return int(math.ceil(requested_delay))
+
+    policy = normalize_policy(policy or policy_for_reason(reason))
+    reserved = _reserve(
+        db, config, group_id, [requested_delay],
+        policy, _sanitize_reason(reason),
+    )
+    if reserved is None:
+        return int(math.ceil(requested_delay))
+    now_ts, times = reserved
+    return max(0, times[0] - now_ts)
+
+
+def reserve_party_sequence(
+    db,
+    config: dict,
+    group_id: int,
+    delays: Sequence[float],
+    policy: Optional[str] = None,
+    reason: Optional[str] = None,
+) -> List[PartySlot]:
+    """Reserve every line of one multi-line party exchange at once.
+
+    delays are the requested cumulative delays of the lines, in order.
+    Pass each returned slot to insert_chat_message(reserved_slot=...).
+    Unlike reserving line by line, the lines keep their order and
+    relative spacing instead of piling up on the filler cap.
+    """
+    if not delays:
+        return []
+    group_id = _gate_group_id(config, group_id)
+    reserved = None
+    if group_id:
+        policy = normalize_policy(policy or policy_for_reason(reason))
+        reserved = _reserve(
+            db, config, group_id, delays,
+            policy, _sanitize_reason(reason),
+        )
+    if reserved is None:
+        return [
+            PartySlot(None, delay)
+            for delay in _strictly_increasing_delays(delays)
+        ]
+    now_ts, times = reserved
+    return [PartySlot(t, max(0, t - now_ts)) for t in times]
