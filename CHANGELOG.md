@@ -1,5 +1,12 @@
 # Changelog
 
+### 2026-12-01 - Windows (MSVC) Build Fix
+
+* **Fixed**: `LLMChatterGroupAwareness.cpp` failed to compile on Windows.
+  Windows headers define `near` as an empty macro, which broke a local
+  variable of that name. It is now `isNear`. No behaviour or config
+  changes.
+
 ### 2026-11-30 - Party Chatter Order and Heard History (#100)
 
 * **Fixed**: party lines due in the same second could reach the chat window
