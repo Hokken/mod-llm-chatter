@@ -401,6 +401,12 @@ registries instead of a single long conditional block.
   sender for any unit (bot or creature); both `SendBotTextEmote` overloads
   delegate to this; `SendCreatureTextEmote` was removed in favour of this
   single shared implementation
+- `PlayUnitTextEmoteAnimation()` - the animation part of a text emote. A bot
+  that dances gets the dance state (`UNIT_NPC_EMOTESTATE`), like a player
+  who types `/dance`; `BotDanceEvent` checks every 250 ms and ends it when
+  the bot moves, enters combat, mounts, stops standing, dies or changes map.
+  Creatures play the short dance animation, because nothing would end their
+  dance
 - `IsEventOnCooldown()` / `SetEventCooldown()` — shared event cooldown
   helper (cache-first, DB fallback) used by world, ambient, and nearby
 - `LoadNamedBossCache()` / `IsLLMChatterBoss()` - the shared named-boss

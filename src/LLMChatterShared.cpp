@@ -13,6 +13,7 @@
 #include "CreatureAI.h"
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
+#include "EventProcessor.h"
 #include "GameObject.h"
 #include "Group.h"
 #include "ItemTemplate.h"
@@ -3142,6 +3143,64 @@ bool IsBGAllowedEmote(const std::string& emoteName)
     return allowed.count(emoteName) > 0;
 }
 
+namespace
+{
+bool CanKeepDancing(Player const* bot)
+{
+    return bot->IsAlive() && !bot->IsInCombat()
+        && !bot->IsMounted() && bot->IsStandState();
+}
+
+// Bots send no movement packets, and those are what makes the core
+// end a player's dance (MovementHandler.cpp).
+class BotDanceEvent : public BasicEvent
+{
+public:
+    explicit BotDanceEvent(Player* bot)
+        : _bot(bot)
+        , _mapId(bot->GetMapId())
+        , _start(bot->GetPosition())
+    {}
+
+    bool Execute(uint64 /*time*/,
+                 uint32 /*diff*/) override
+    {
+        if (_bot->GetUInt32Value(UNIT_NPC_EMOTESTATE)
+            != EMOTE_STATE_DANCE)
+            return true;
+
+        if (CanKeepDancing(_bot) && _bot->GetMapId() == _mapId
+            && _bot->GetExactDist(_start) <= 0.5f)
+        {
+            _bot->m_Events.AddEvent(
+                this, _bot->m_Events.CalculateTime(250));
+            return false;
+        }
+
+        _bot->ClearEmoteState();
+        return true;
+    }
+
+private:
+    Player* _bot;  // owns this event through m_Events
+    uint32 _mapId;
+    Position _start;
+};
+
+void StartBotDance(Player* bot)
+{
+    if (!CanKeepDancing(bot)
+        || bot->GetUInt32Value(UNIT_NPC_EMOTESTATE)
+            == EMOTE_STATE_DANCE)
+        return;
+
+    bot->SetEmoteState(EMOTE_STATE_DANCE);
+    bot->m_Events.AddEvent(
+        new BotDanceEvent(bot),
+        bot->m_Events.CalculateTime(250));
+}
+} // namespace
+
 void PlayUnitTextEmoteAnimation(Unit* unit, uint32 textEmoteId)
 {
     if (!unit || !textEmoteId)
@@ -3160,8 +3219,12 @@ void PlayUnitTextEmoteAnimation(Unit* unit, uint32 textEmoteId)
             case EMOTE_ONESHOT_NONE:
                 break;
             case EMOTE_STATE_DANCE:
-                unit->HandleEmoteCommand(
-                    EMOTE_ONESHOT_DANCESPECIAL);
+                // Nothing would end a creature's dance.
+                if (Player* bot = unit->ToPlayer())
+                    StartBotDance(bot);
+                else
+                    unit->HandleEmoteCommand(
+                        EMOTE_ONESHOT_DANCESPECIAL);
                 break;
             default:
                 unit->HandleEmoteCommand(emoteAnim);
