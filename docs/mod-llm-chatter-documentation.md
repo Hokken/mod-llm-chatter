@@ -3398,7 +3398,7 @@ rows fill the cap, the insert is refused instead of going over.
 | `updates/20261028_memory_context.sql` | Adds `zone_id`, `map_id`, `companions` |
 | `updates/20261028_memory_events.sql` | Adds the `bot_group_discovery` event type and the `duel` memory type |
 | `updates/20261101_memory_active_index.sql` | Adds `idx_active_group (active, group_id, bot_guid, player_guid)` for the orphan scan |
-| `optional/memory_cleanup.sql` | Not applied automatically; for roleplay journals, English text only: previews and deletes pre-2026-10-28 rows with game terms, "today", over 350 characters, or stale pending state; never `first_meeting` |
+| `data/sql/optional/memory_cleanup.sql` | Not applied automatically; for roleplay journals, English text only: previews and deletes pre-2026-10-28 rows with game terms, "today", over 350 characters, or stale pending state; never `first_meeting` |
 
 ### Config keys
 

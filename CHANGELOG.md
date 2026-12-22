@@ -1,5 +1,15 @@
 # Changelog
 
+### 2026-12-22 - Optional Memory Cleanup No Longer Runs by Itself
+
+* **Fixed**: the optional memory cleanup was applied automatically by the
+  AzerothCore updater, because it lay below `data/sql/characters/`. It now
+  lies in `data/sql/optional/`.
+* **Who is affected**: servers that started with a version from 2026-11-02
+  up to this fix, with the database updater on, have run the cleanup once.
+  Memories it deleted come back only from a backup.
+* No config changes.
+
 ### 2026-12-01 - Windows (MSVC) Build Fix
 
 * **Fixed**: `LLMChatterGroupAwareness.cpp` failed to compile on Windows.

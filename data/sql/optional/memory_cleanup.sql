@@ -1,5 +1,6 @@
 -- Optional cleanup of bot memories written before the 2026-10-28 memory
 -- fixes. NEVER applied automatically.
+-- Keep out of data/sql/characters/: AzerothCore applies all .sql there.
 --
 -- Meant for roleplay journals: in normal chat mode, memories that mention
 -- a quest or a level are valid and should be kept. The patterns match
