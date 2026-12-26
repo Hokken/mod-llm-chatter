@@ -549,8 +549,11 @@ def label_model_config(config: dict) -> dict:
     routed = dict(config)
     routed[f'LLMChatter.{section}.ReasoningEffort'] = effort
     if section == 'Google':
-        # A thinking budget would win over the effort.
-        routed['LLMChatter.Google.ThinkingBudget'] = ''
+        # A budget wins over the effort; "none" alone would not stop one.
+        budget_key = 'LLMChatter.Google.ThinkingBudget'
+        off = effort.lower() in ('0', 'none', 'off', 'disabled')
+        has_budget = str(config.get(budget_key, '')).strip()
+        routed[budget_key] = '0' if off and has_budget else ''
     return routed
 
 

@@ -1037,7 +1037,8 @@ It carries the legacy prompt parts and optional response metadata:
      routed call reads `label_model_config(config)`, where a non-empty
      `LLMChatter.LabelModel.ReasoningEffort` replaces the provider's
      `ReasoningEffort` (openai, google, openrouter, openai_compatible) and
-     blanks `Google.ThinkingBudget`
+     blanks `Google.ThinkingBudget` (a set budget becomes 0 when the effort
+     is `none` or `off`)
 4. With structured output off, a plain string is sent as a single user
    message. With it on, a caller must provide an annotated or explicit
    contract, or explicitly opt into free text. Missing/conflicting contracts

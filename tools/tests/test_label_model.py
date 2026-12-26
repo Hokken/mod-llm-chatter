@@ -159,6 +159,28 @@ class LabelModelEffortTests(unittest.TestCase):
         self.assertNotIn('reasoning_effort', main)
         self.assertIn('extra_body', main)
 
+    def test_google_no_thinking_effort_zeroes_a_set_budget(self):
+        for effort in ('0', 'none', 'Off', 'disabled'):
+            with self.subTest(effort):
+                config = _effort_config('google', **{
+                    'LLMChatter.Google.ThinkingBudget': '512',
+                    EFFORT: effort,
+                })
+                routed = _sent(config, 'group_idle')
+                google = routed['extra_body']['extra_body']['google']
+                self.assertEqual(
+                    google['thinking_config'], {'thinking_budget': 0}
+                )
+                self.assertNotIn('reasoning_effort', routed)
+
+    def test_google_no_thinking_effort_without_budget_sends_nothing(self):
+        config = _effort_config('google', **{
+            'LLMChatter.Google.ThinkingBudget': ' ', EFFORT: 'none',
+        })
+        routed = _sent(config, 'group_idle')
+        self.assertNotIn('extra_body', routed)
+        self.assertNotIn('reasoning_effort', routed)
+
     def test_providers_without_effort_keep_their_config(self):
         for provider in ('anthropic', 'ollama'):
             config = dict(

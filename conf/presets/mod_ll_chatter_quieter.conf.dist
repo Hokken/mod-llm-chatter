@@ -347,8 +347,8 @@ LLMChatter.LabelModel.Labels =
 #       ReasoningEffort and takes the same values. With openai,
 #       google, openrouter and openai_compatible only; anthropic
 #       and ollama have no effort setting. With google it also
-#       replaces ThinkingBudget, and "none" or "off" sends no
-#       parameter, so the model's own default applies.
+#       replaces ThinkingBudget: "none" or "off" turns a set budget
+#       into 0, and with no budget sends no parameter.
 #       Empty = the provider's settings.
 #       Default: (empty)
 #
