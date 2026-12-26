@@ -1273,8 +1273,9 @@ PASS/FAIL for the config file, module enable, provider configuration, the
 QuickAnalyze target, database access and the module tables and, with
 `LLMChatter.HealthCheck.LLMProbe`, a live call to the configured model and
 to the `LLMChatter.LabelModel` target. It warns when
-`LLMChatter.LabelModel.ReasoningEffort` is set but cannot take effect.
-The report goes to the bridge log
+`LLMChatter.LabelModel.ReasoningEffort` is set and label routing is off,
+the provider has no effort setting, or `ReasoningFormat` cannot send the
+value. The report goes to the bridge log
 and to `LLMChatter.HealthCheck.LogPath` (default
 `<RequestLog dir>/healthcheck.log`); a critical failure exits the bridge
 instead of letting it poll without a working provider. The same script can

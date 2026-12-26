@@ -837,8 +837,10 @@ them, with the same values, on OpenAI, Google, OpenRouter and
 Anthropic and Ollama have no effort setting. On Google it also replaces
 `Google.ThinkingBudget`: `none` or `off` turns a set budget into 0, and
 with no budget sends no parameter. Empty (the default) keeps the provider's
-settings. The health check's probe of `LabelModel` uses it, and warns when
-the key is set but cannot take effect.
+settings. The health check's probe of `LabelModel` uses it. The health
+check also warns when label routing is off, the provider has no effort
+setting, or `ReasoningFormat` cannot send the value. It does not warn when
+an OpenAI model takes no effort.
 
 Changing models normally requires only the provider and model ID. The
 bridge resolves a conservative capability profile for OpenAI-compatible
