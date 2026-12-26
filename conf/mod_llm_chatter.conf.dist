@@ -353,6 +353,20 @@ LLMChatter.Model = claude-haiku-4-5-20251001
 LLMChatter.LabelModel =
 LLMChatter.LabelModel.Labels =
 
+#
+#   LLMChatter.LabelModel.ReasoningEffort
+#       Lets the calls sent to LabelModel think more or less than
+#       the rest. For those calls it replaces the provider's
+#       ReasoningEffort and takes the same values. With openai,
+#       google, openrouter and openai_compatible only; anthropic
+#       and ollama have no effort setting. With google it also
+#       replaces ThinkingBudget, and "none" or "off" sends no
+#       parameter, so the model's own default applies.
+#       Empty = the provider's settings.
+#       Default: (empty)
+#
+LLMChatter.LabelModel.ReasoningEffort =
+
 ###############################################################################
 # ANTHROPIC SETTINGS [BRIDGE] (only needed if Provider = anthropic)
 ###############################################################################

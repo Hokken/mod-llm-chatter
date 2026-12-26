@@ -1033,7 +1033,11 @@ It carries the legacy prompt parts and optional response metadata:
      `LLMChatter.LabelModel.Labels` and, on a match, uses
      `LLMChatter.LabelModel` instead of `LLMChatter.Model`. With either key
      empty every call keeps `LLMChatter.Model`, and the resolved model then
-     drives the capability profile and the token multipliers as usual
+     drives the capability profile and the token multipliers as usual. A
+     routed call reads `label_model_config(config)`, where a non-empty
+     `LLMChatter.LabelModel.ReasoningEffort` replaces the provider's
+     `ReasoningEffort` (openai, google, openrouter, openai_compatible) and
+     blanks `Google.ThinkingBudget`
 4. With structured output off, a plain string is sent as a single user
    message. With it on, a caller must provide an annotated or explicit
    contract, or explicitly opt into free text. Missing/conflicting contracts
@@ -1267,7 +1271,9 @@ Before the loop starts, `chatter_healthcheck.py` runs
 PASS/FAIL for the config file, module enable, provider configuration, the
 QuickAnalyze target, database access and the module tables and, with
 `LLMChatter.HealthCheck.LLMProbe`, a live call to the configured model and
-to the `LLMChatter.LabelModel` target. The report goes to the bridge log
+to the `LLMChatter.LabelModel` target. It warns when
+`LLMChatter.LabelModel.ReasoningEffort` is set but cannot take effect.
+The report goes to the bridge log
 and to `LLMChatter.HealthCheck.LogPath` (default
 `<RequestLog dir>/healthcheck.log`); a critical failure exits the bridge
 instead of letting it poll without a working provider. The same script can

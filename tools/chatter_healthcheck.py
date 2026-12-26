@@ -357,6 +357,50 @@ def _check_quick_analyze_target(config):
     )
 
 
+def _check_label_model_effort(config):
+    """Warn when LabelModel.ReasoningEffort cannot take effect.
+
+    Returns None when the key is empty or its value is sent.
+    """
+    key = 'LLMChatter.LabelModel.ReasoningEffort'
+    if not (config.get(key) or '').strip():
+        return None
+    from chatter_llm import (
+        describe_openai_compatible_reasoning,
+        label_model_config,
+        label_routing,
+    )
+    provider = config.get(
+        'LLMChatter.Provider', 'anthropic'
+    ).strip().lower()
+    problem = None
+    if not label_routing(config)[0]:
+        problem = "label routing is off"
+        hint = (
+            "Set LLMChatter.LabelModel and "
+            f"LLMChatter.LabelModel.Labels, or clear {key}."
+        )
+    elif provider in ('anthropic', 'ollama'):
+        problem = f"provider '{provider}' has no reasoning effort setting"
+        hint = f"Clear {key}."
+    elif provider == 'openai_compatible':
+        sendable, reasoning = describe_openai_compatible_reasoning(
+            label_model_config(config)
+        )
+        if not sendable:
+            problem = reasoning
+            hint = (
+                f"Change {key} or "
+                "LLMChatter.OpenAICompatible.ReasoningFormat."
+            )
+    if problem is None:
+        return None
+    return _result(
+        'label_model_effort', 'LabelModel reasoning effort', 'warn',
+        f"{key} has no effect: {problem}.", hint,
+    )
+
+
 def _db_connect(config):
     """Open a mysql connection mirroring get_db_connection,
     honoring optional __healthcheck_db_*__ overrides."""
@@ -782,14 +826,14 @@ def _check_label_model_probe(config):
     LLMChatter.Model, already probed.
     """
     try:
-        from chatter_llm import label_routing
+        from chatter_llm import label_model_config, label_routing
         model, _patterns = label_routing(config)
     except Exception:
         return None
     if not model:
         return None
     return _check_llm_probe(
-        config,
+        label_model_config(config),
         model,
         check_id='label_model_probe',
         title='LabelModel connectivity (live test)',
@@ -810,6 +854,9 @@ def run_all_checks(config, *, do_llm_probe=True):
     qa_result = _check_quick_analyze_target(config)
     if qa_result is not None:
         results.append(qa_result)
+    effort_result = _check_label_model_effort(config)
+    if effort_result is not None:
+        results.append(effort_result)
 
     db_result = _check_database(config)
     results.append(db_result)

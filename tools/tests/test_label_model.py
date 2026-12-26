@@ -1,6 +1,7 @@
 """Calls can be routed to a second model by their label."""
 
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import test_persona_coherence  # dependency stubs and tools path
@@ -70,8 +71,195 @@ class LabelModelTests(unittest.TestCase):
         )
 
 
+class _Completions:
+    def __init__(self):
+        self.requests = []
+
+    def create(self, **kwargs):
+        self.requests.append(kwargs)
+        message = SimpleNamespace(content='ok')
+        choice = SimpleNamespace(message=message, finish_reason='stop')
+        return SimpleNamespace(choices=[choice])
+
+
+def _sent(config, label):
+    """The request call_llm() sends for this label."""
+    completions = _Completions()
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    chatter_llm.call_llm(client, 'prompt', config, label=label)
+    return completions.requests[0]
+
+
+EFFORT = 'LLMChatter.LabelModel.ReasoningEffort'
+
+# provider -> (main settings, how the effort shows up in a request)
+EFFORT_PROVIDERS = {
+    'openai': (
+        {'LLMChatter.Model': 'gpt-5.2',
+         'LLMChatter.LabelModel': 'gpt-5.2-pro',
+         'LLMChatter.OpenAI.ReasoningEffort': 'low'},
+        lambda request: request.get('reasoning_effort'),
+    ),
+    'google': (
+        {'LLMChatter.Google.ReasoningEffort': 'low'},
+        lambda request: request.get('reasoning_effort'),
+    ),
+    'openrouter': (
+        {'LLMChatter.OpenRouter.ReasoningEffort': 'low'},
+        lambda request: request['extra_body']['reasoning']['effort'],
+    ),
+    'openai_compatible': (
+        {'LLMChatter.OpenAICompatible.BaseUrl': 'http://local/v1',
+         'LLMChatter.OpenAICompatible.ReasoningEffort': 'low'},
+        lambda request: request.get('reasoning_effort'),
+    ),
+}
+
+
+def _effort_config(provider, **extra):
+    settings, _ = EFFORT_PROVIDERS[provider]
+    config = dict(ROUTED, **{'LLMChatter.Provider': provider})
+    config.update(settings)
+    config.update(extra)
+    return config
+
+
+class LabelModelEffortTests(unittest.TestCase):
+    def test_routed_call_gets_its_own_effort(self):
+        for provider, (_, effort_of) in EFFORT_PROVIDERS.items():
+            with self.subTest(provider):
+                plain = _effort_config(provider)
+                config = dict(plain, **{EFFORT: ' high '})
+                self.assertEqual(
+                    effort_of(_sent(config, 'group_idle')), 'high'
+                )
+                self.assertEqual(
+                    _sent(config, 'ambient_statement'),
+                    _sent(plain, 'ambient_statement'),
+                )
+
+    def test_empty_effort_changes_no_request(self):
+        for provider in EFFORT_PROVIDERS:
+            with self.subTest(provider):
+                plain = _effort_config(provider)
+                config = dict(plain, **{EFFORT: ' '})
+                for label in ('group_idle', 'ambient_statement'):
+                    self.assertEqual(
+                        _sent(config, label), _sent(plain, label)
+                    )
+
+    def test_google_effort_beats_the_thinking_budget(self):
+        config = _effort_config('google', **{
+            'LLMChatter.Google.ThinkingBudget': '0', EFFORT: 'high',
+        })
+        routed = _sent(config, 'group_idle')
+        self.assertEqual(routed['reasoning_effort'], 'high')
+        self.assertNotIn('extra_body', routed)
+        main = _sent(config, 'ambient_statement')
+        self.assertNotIn('reasoning_effort', main)
+        self.assertIn('extra_body', main)
+
+    def test_providers_without_effort_keep_their_config(self):
+        for provider in ('anthropic', 'ollama'):
+            config = dict(
+                ROUTED,
+                **{'LLMChatter.Provider': provider, EFFORT: 'high'},
+            )
+            self.assertEqual(
+                chatter_llm.label_model_config(config), config
+            )
+
+
 class _NotFound(Exception):
     status_code = 404
+
+
+class LabelModelEffortHealthCheckTests(unittest.TestCase):
+    def _run(self, config, do_llm_probe=False):
+        probed = []
+
+        def probe(_client, model, _provider, probe_config):
+            probed.append((model, probe_config))
+            return 'OK'
+
+        passed = {'status': 'pass'}
+        with mock.patch.multiple(
+            chatter_healthcheck,
+            _check_config_file=lambda *_: passed,
+            _check_module_enabled=lambda *_: passed,
+            _check_provider_config=lambda *_: passed,
+            _check_database=lambda *_: passed,
+            _check_tables=lambda *_: passed,
+            _build_openai_compatible_client=lambda *_: None,
+            _probe_openai_compatible=probe,
+        ):
+            results = chatter_healthcheck.run_all_checks(
+                config, do_llm_probe=do_llm_probe
+            )
+        return {r.get('id'): r for r in results}, probed
+
+    def test_probe_of_the_routed_model_uses_its_effort(self):
+        config = _effort_config('openai', **{EFFORT: 'high'})
+        results, probed = self._run(config, do_llm_probe=True)
+        efforts = [
+            (model, seen['LLMChatter.OpenAI.ReasoningEffort'])
+            for model, seen in probed
+        ]
+        self.assertEqual(
+            efforts, [('gpt-5.2', 'low'), ('gpt-5.2-pro', 'high')]
+        )
+        self.assertNotIn('label_model_effort', results)
+
+    def _assert_warns(self, config, text):
+        results, _ = self._run(config)
+        result = results['label_model_effort']
+        self.assertEqual(result['status'], 'warn')
+        self.assertIn(text, result['message'])
+        self.assertIn(EFFORT, result['hint'])
+
+    def test_warns_when_routing_is_off(self):
+        for key in ('LLMChatter.LabelModel',
+                    'LLMChatter.LabelModel.Labels'):
+            with self.subTest(key):
+                self._assert_warns(
+                    _effort_config('openai', **{key: '', EFFORT: 'high'}),
+                    'routing is off',
+                )
+
+    def test_warns_for_a_provider_without_effort(self):
+        for provider in ('anthropic', 'ollama'):
+            with self.subTest(provider):
+                self._assert_warns(
+                    dict(ROUTED, **{
+                        'LLMChatter.Provider': provider, EFFORT: 'high',
+                    }),
+                    provider,
+                )
+
+    def test_warns_when_the_reasoning_format_cannot_send_it(self):
+        for wire_format in ('thinking', 'bogus'):
+            with self.subTest(wire_format):
+                self._assert_warns(
+                    _effort_config('openai_compatible', **{
+                        'LLMChatter.OpenAICompatible.ReasoningFormat':
+                            wire_format,
+                        EFFORT: 'high',
+                    }),
+                    wire_format,
+                )
+
+    def test_sendable_or_unset_effort_does_not_warn(self):
+        thinking = {
+            'LLMChatter.OpenAICompatible.ReasoningFormat': 'thinking',
+        }
+        for config in (
+            _effort_config('openai_compatible', **thinking,
+                           **{EFFORT: 'none'}),
+            _effort_config('openrouter', **{EFFORT: 'high'}),
+            _effort_config('openai', **{EFFORT: ''}),
+        ):
+            results, _ = self._run(config)
+            self.assertNotIn('label_model_effort', results)
 
 
 class LabelModelHealthCheckTests(unittest.TestCase):

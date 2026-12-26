@@ -830,6 +830,16 @@ When both keys are set, the startup health check makes the same live
 probe for `LabelModel` as for `LLMChatter.Model`, reported as its own
 `LabelModel connectivity` line.
 
+`LLMChatter.LabelModel.ReasoningEffort` lets those routed calls think more
+or less than the rest. It replaces the provider's `ReasoningEffort` for
+them, with the same values, on OpenAI, Google, OpenRouter and
+`openai_compatible` (sent as `OpenAICompatible.ReasoningFormat` says).
+Anthropic and Ollama have no effort setting. On Google it also replaces
+`Google.ThinkingBudget`, and `none` or `off` sends no parameter, so the
+model's own default applies. Empty (the default) keeps the provider's
+settings. The health check's probe of `LabelModel` uses it, and warns when
+the key is set but cannot take effect.
+
 Changing models normally requires only the provider and model ID. The
 bridge resolves a conservative capability profile for OpenAI-compatible
 targets, including direct OpenAI, Google, OpenRouter, Ollama, and
