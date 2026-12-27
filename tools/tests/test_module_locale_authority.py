@@ -9,9 +9,9 @@ achievement names into the prompt, and unlike creature, item and quest
 names those carry no id for the bridge to re-resolve from.
 
 One lookup keeps the worldserver locale on purpose, and that is asserted
-here too so nobody 'fixes' it later: CanSpeakInGeneralChannel() compares a
-zone name against live channel names, which the core creates in the
-worldserver's locale.
+here too so nobody 'fixes' it later: GetGeneralChannelName() builds the
+name that is compared against live channel names, which the core creates in
+the worldserver's locale.
 
 Run directly from the module root:
   python tools/tests/test_module_locale_authority.py
@@ -80,13 +80,27 @@ def test_no_prompt_facing_lookup_reads_the_server_locale():
 def test_channel_matching_keeps_the_worldserver_locale():
     """Deliberate exception: channels are named in the server's locale."""
     shared = _read('LLMChatterShared.cpp')
-    body = re.search(
+    helper = re.search(
+        r'std::string GetGeneralChannelName\([^)]*\)\s*\{(.*?)\n\}',
+        shared, re.S)
+    assert helper, 'GetGeneralChannelName not found'
+    assert SERVER_LOCALE in helper.group(1), (
+        'channel names must stay on the worldserver locale or they '
+        'will not match any live channel name')
+
+    gate = re.search(
         r'bool CanSpeakInGeneralChannel\([^)]*\)\s*\{(.*?)\n\}',
         shared, re.S)
-    assert body, 'CanSpeakInGeneralChannel not found'
-    assert SERVER_LOCALE in body.group(1), (
-        'channel matching must stay on the worldserver locale or it '
-        'will not match any live channel name')
+    assert gate, 'CanSpeakInGeneralChannel not found'
+
+    # Join, gate and delivery have to agree on the name.
+    for path, text in (
+        ('the speak gate', gate.group(1)),
+        ('LLMChatterPlayer.cpp', _read('LLMChatterPlayer.cpp')),
+        ('LLMChatterDelivery.cpp', _read('LLMChatterDelivery.cpp')),
+    ):
+        assert 'GetGeneralChannelName(' in text, (
+            '%s must take the channel name from the shared helper' % path)
 
 
 def test_every_supported_language_maps_to_a_locale():
