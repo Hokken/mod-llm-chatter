@@ -1,5 +1,14 @@
 # Changelog
 
+### 2026-12-28 - Cancelling Pending Events Failed
+
+* **Fixed**: closing a loot roll and cleaning up a stale group wrote a
+  `status` that `llm_chatter_events` does not have, so MySQL rejected the
+  whole update (error 1265). Comments for a finished roll stayed queued, and
+  a stale group was not removed while it had a pending event. Both now write
+  `skipped`. No schema or config changes; rebuild the server and restart the
+  bridge.
+
 ### 2026-12-01 - Windows (MSVC) Build Fix
 
 * **Fixed**: `LLMChatterGroupAwareness.cpp` failed to compile on Windows.

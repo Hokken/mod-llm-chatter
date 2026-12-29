@@ -1620,7 +1620,7 @@ def cleanup_stale_groups(db) -> int:
             # Cancel pending events
             cursor.execute(
                 "UPDATE llm_chatter_events "
-                "SET status = 'cancelled' "
+                "SET status = 'skipped' "
                 "WHERE status = 'pending' "
                 "  AND JSON_EXTRACT("
                 "    extra_data, '$.group_id'"

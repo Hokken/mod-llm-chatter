@@ -370,7 +370,7 @@ void CheckGroupLootRolls()
             auto const& [groupId, sourceGuid, slot] = it->first;
             CharacterDatabase.Execute(
                 "UPDATE llm_chatter_events "
-                "SET status = 'cancelled' "
+                "SET status = 'skipped' "
                 "WHERE event_type = 'bot_group_loot_roll' "
                 "AND status = 'pending' "
                 "AND JSON_EXTRACT(extra_data, '$.group_id') = {} "

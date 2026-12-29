@@ -336,7 +336,7 @@ def test_cpp_checks_whether_the_bot_can_use_the_item():
 def test_closed_rolls_are_never_commented_late():
     source = _src('LLMChatterGroupLootRoll.cpp')
     cleanup = source[source.index('// Forget rolls that have ended.'):]
-    assert "SET status = 'cancelled'" in cleanup
+    assert "SET status = 'skipped'" in cleanup
     assert "event_type = 'bot_group_loot_roll'" in cleanup
     assert "AND status = 'pending'" in cleanup
     assert "'$.roll_source_guid'" in cleanup
