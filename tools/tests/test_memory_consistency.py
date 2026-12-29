@@ -1060,17 +1060,29 @@ class SqlAndConfTests(unittest.TestCase):
             _read('README.md').count('20261101_memory_active_index.sql'), 2)
 
     def test_cleanup_script_scope(self):
-        header = _read('data/sql/characters/optional/memory_cleanup.sql')[:900]
+        header = _read('data/sql/optional/memory_cleanup.sql')[:900]
         self.assertIn('Meant for roleplay journals', header)
         self.assertIn('English text only', header)
 
     def test_cleanup_script_never_touches_first_meeting(self):
-        script = _read('data/sql/characters/optional/memory_cleanup.sql')
+        script = _read('data/sql/optional/memory_cleanup.sql')
         statements = [s for s in script.split(';') if re.search(
             r'\b(SELECT|DELETE)\b', s)]
         self.assertEqual(len(statements), 2)
         for statement in statements:
             self.assertIn("memory_type != 'first_meeting'", statement)
+
+    def test_optional_sql_is_outside_updater_folders(self):
+        # AzerothCore applies every .sql below a folder so named.
+        applied = ('characters', 'world', 'auth', 'playerbots')
+        sql_dir = MODULE_DIR / 'data' / 'sql'
+        offenders = []
+        for path in sql_dir.rglob('*.sql'):
+            top, *rest = path.relative_to(sql_dir).parts
+            if 'optional' in rest and any(w in top for w in applied):
+                offenders.append(path.relative_to(sql_dir).as_posix())
+        self.assertEqual(offenders, [])
+        self.assertTrue((sql_dir / 'optional/memory_cleanup.sql').is_file())
 
     def test_new_keys_are_documented(self):
         for rel, quiet in (('conf/mod_llm_chatter.conf.dist', False),

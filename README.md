@@ -890,7 +890,7 @@ up-to-date database. Run them in date order after each
 **Optional memory cleanup.** Bot memories written before 2026-10-28 can
 carry game terms ("level 30", "achievement", "quest") or relative times
 ("today"), or run past the 400-character memory limit.
-`data/sql/characters/optional/memory_cleanup.sql` previews and deletes
+`data/sql/optional/memory_cleanup.sql` previews and deletes
 those rows and stale pending rows; `first_meeting` memories are never
 touched. It is never applied automatically: back up
 `llm_bot_memories` first, read the preview, then run it by hand.
