@@ -7,6 +7,8 @@
 -- English text only; memories in other languages are left alone, apart
 -- from the length and pending-row rules.
 --
+-- There is no date limit: newer memories that match are deleted too.
+--
 -- It removes memories that break immersion or can no longer be trusted:
 --   * rows longer than 350 characters (over the memory length limit);
 --   * rows naming game mechanics: "achievement", "level <number>", "quest";

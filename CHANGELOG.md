@@ -8,6 +8,9 @@
 * **Who is affected**: servers that started with a version from 2026-11-02
   up to this fix, with the database updater on, have run the cleanup once.
   Memories it deleted come back only from a backup.
+* **Docs**: the README, the documentation and the script's header now say
+  that the cleanup has no date limit. It also deletes matching memories
+  written after 2026-10-28.
 * No config changes.
 
 ### 2026-12-28 - Cancelling Pending Events Failed
