@@ -1,6 +1,6 @@
 # Changelog
 
-### 2026-12-22 - Optional Memory Cleanup No Longer Runs by Itself
+### 2026-12-29 - Optional Memory Cleanup No Longer Runs by Itself
 
 * **Fixed**: the optional memory cleanup was applied automatically by the
   AzerothCore updater, because it lay below `data/sql/characters/`. It now
@@ -9,6 +9,15 @@
   up to this fix, with the database updater on, have run the cleanup once.
   Memories it deleted come back only from a backup.
 * No config changes.
+
+### 2026-12-28 - Cancelling Pending Events Failed
+
+* **Fixed**: closing a loot roll and cleaning up a stale group wrote a
+  `status` that `llm_chatter_events` does not have, so MySQL rejected the
+  whole update (error 1265). Comments for a finished roll stayed queued, and
+  a stale group was not removed while it had a pending event. Both now write
+  `skipped`. No schema or config changes; rebuild the server and restart the
+  bridge.
 
 ### 2026-12-01 - Windows (MSVC) Build Fix
 
