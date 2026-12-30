@@ -358,7 +358,7 @@ def _check_quick_analyze_target(config):
 
 
 def _check_label_model_effort(config):
-    """Warn when LabelModel.ReasoningEffort cannot take effect.
+    """Warn when the value of LabelModel.ReasoningEffort is not sent.
 
     Returns None when the key is empty or its value is sent.
     """
@@ -374,6 +374,7 @@ def _check_label_model_effort(config):
         'LLMChatter.Provider', 'anthropic'
     ).strip().lower()
     problem = None
+    drops_main_effort = False
     if not label_routing(config)[0]:
         problem = "label routing is off"
         hint = (
@@ -389,15 +390,26 @@ def _check_label_model_effort(config):
         )
         if not sendable:
             problem = reasoning
+            # A main effort that is sent is lost on the routed calls.
+            main_sendable, main_reasoning = (
+                describe_openai_compatible_reasoning(config)
+            )
+            drops_main_effort = bool(main_sendable and main_reasoning)
             hint = (
                 f"Change {key} or "
                 "LLMChatter.OpenAICompatible.ReasoningFormat."
             )
     if problem is None:
         return None
+    message = f"{key} has no effect: {problem}."
+    if drops_main_effort:
+        message = (
+            f"{key} cannot be sent, so routed calls use the server's "
+            f"default: {problem}."
+        )
     return _result(
         'label_model_effort', 'LabelModel reasoning effort', 'warn',
-        f"{key} has no effect: {problem}.", hint,
+        message, hint,
     )
 
 

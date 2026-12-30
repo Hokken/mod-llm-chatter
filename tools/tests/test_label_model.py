@@ -270,6 +270,23 @@ class LabelModelEffortHealthCheckTests(unittest.TestCase):
                     wire_format,
                 )
 
+    def test_says_when_routed_calls_lose_the_main_effort(self):
+        def message(main_effort):
+            results, _ = self._run(_effort_config('openai_compatible', **{
+                'LLMChatter.OpenAICompatible.ReasoningFormat': 'thinking',
+                'LLMChatter.OpenAICompatible.ReasoningEffort': main_effort,
+                EFFORT: 'high',
+            }))
+            return results['label_model_effort']['message']
+
+        for main_effort in ('none', 'None'):
+            with self.subTest(main_effort):
+                self.assertIn("server's default", message(main_effort))
+                self.assertNotIn('no effect', message(main_effort))
+        for main_effort in ('', 'low'):
+            with self.subTest(main_effort):
+                self.assertIn('no effect', message(main_effort))
+
     def test_sendable_or_unset_effort_does_not_warn(self):
         thinking = {
             'LLMChatter.OpenAICompatible.ReasoningFormat': 'thinking',
