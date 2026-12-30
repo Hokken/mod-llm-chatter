@@ -3145,6 +3145,10 @@ bool IsBGAllowedEmote(const std::string& emoteName)
 
 namespace
 {
+constexpr uint32 kBotDanceCheckMs = 250;
+// A dancing bot that is farther than this from its start has moved.
+constexpr float kBotDanceMoveToleranceYards = 0.5f;
+
 bool CanKeepDancing(Player const* bot)
 {
     return bot->IsAlive() && !bot->IsInCombat()
@@ -3170,10 +3174,12 @@ public:
             return true;
 
         if (CanKeepDancing(_bot) && _bot->GetMapId() == _mapId
-            && _bot->GetExactDist(_start) <= 0.5f)
+            && _bot->GetExactDist(_start)
+                <= kBotDanceMoveToleranceYards)
         {
             _bot->m_Events.AddEvent(
-                this, _bot->m_Events.CalculateTime(250));
+                this,
+                _bot->m_Events.CalculateTime(kBotDanceCheckMs));
             return false;
         }
 
@@ -3197,7 +3203,7 @@ void StartBotDance(Player* bot)
     bot->SetEmoteState(EMOTE_STATE_DANCE);
     bot->m_Events.AddEvent(
         new BotDanceEvent(bot),
-        bot->m_Events.CalculateTime(250));
+        bot->m_Events.CalculateTime(kBotDanceCheckMs));
 }
 } // namespace
 
