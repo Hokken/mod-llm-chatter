@@ -1,5 +1,22 @@
 # Changelog
 
+### 2026-12-30 - Separate Reasoning Effort for LabelModel (#106)
+
+* **New**: `LLMChatter.LabelModel.ReasoningEffort` lets the calls routed to
+  `LLMChatter.LabelModel` think more or less than the rest. It replaces the
+  provider's `ReasoningEffort` on those calls (openai, google, openrouter
+  and openai_compatible; anthropic and ollama have no effort setting). With
+  google it also replaces `ThinkingBudget`. Empty (the default) changes
+  nothing. Added to both config templates.
+* **Short replies**: thinking shares the output budget with the reply, and
+  some labels get 100 tokens or less. With a higher effort, raise the
+  provider's `MaxTokensMultiplier` where there is one, and consider leaving
+  the short reaction labels out of `LabelModel.Labels`.
+* The startup health check tests `LabelModel` with this effort, and warns
+  when label routing is off or the provider or `ReasoningFormat` cannot
+  send it.
+* Restart the bridge to apply; no server rebuild or database changes.
+
 ### 2026-12-29 - Optional Memory Cleanup No Longer Runs by Itself
 
 * **Fixed**: the optional memory cleanup was applied automatically by the
