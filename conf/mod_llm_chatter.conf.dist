@@ -353,6 +353,26 @@ LLMChatter.Model = claude-haiku-4-5-20251001
 LLMChatter.LabelModel =
 LLMChatter.LabelModel.Labels =
 
+#
+#   LLMChatter.LabelModel.ReasoningEffort
+#       Lets the calls sent to LabelModel think more or less than
+#       the rest. For those calls it replaces the provider's
+#       ReasoningEffort and takes the same values. With openai,
+#       google, openrouter and openai_compatible only; anthropic
+#       and ollama have no effort setting. With google it also
+#       replaces ThinkingBudget: "none" or "off" turns a set budget
+#       into 0, and with no budget sends no parameter.
+#       Thinking shares the output budget with the reply, and some
+#       calls, such as the short combat reactions, get 100 tokens or
+#       less. With a higher effort, raise the provider's
+#       MaxTokensMultiplier where there is one, and consider leaving
+#       those labels out of Labels. The multiplier is a provider
+#       setting, so raising it can also raise unrouted calls.
+#       Empty = the provider's settings.
+#       Default: (empty)
+#
+LLMChatter.LabelModel.ReasoningEffort =
+
 ###############################################################################
 # ANTHROPIC SETTINGS [BRIDGE] (only needed if Provider = anthropic)
 ###############################################################################

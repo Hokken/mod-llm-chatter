@@ -525,6 +525,38 @@ def label_model(label: str, config: dict) -> Optional[str]:
     return None
 
 
+_EFFORT_SECTIONS = {
+    'openai': 'OpenAI',
+    'google': 'Google',
+    'openrouter': 'OpenRouter',
+    'openai_compatible': 'OpenAICompatible',
+}
+
+
+def label_model_config(config: dict) -> dict:
+    """Config a label-routed call reads.
+
+    LabelModel.ReasoningEffort replaces the provider's own effort.
+    """
+    effort = (
+        config.get('LLMChatter.LabelModel.ReasoningEffort') or ''
+    ).strip()
+    section = _EFFORT_SECTIONS.get(
+        config.get('LLMChatter.Provider', 'anthropic').strip().lower()
+    )
+    if not effort or not section:
+        return config
+    routed = dict(config)
+    routed[f'LLMChatter.{section}.ReasoningEffort'] = effort
+    if section == 'Google':
+        # A budget wins over the effort; "none" alone would not stop one.
+        budget_key = 'LLMChatter.Google.ThinkingBudget'
+        off = effort.lower() in ('0', 'none', 'off', 'disabled')
+        has_budget = str(config.get(budget_key, '')).strip()
+        routed[budget_key] = '0' if off and has_budget else ''
+    return routed
+
+
 def call_llm(
     client: Any,
     prompt: str,
@@ -554,9 +586,11 @@ def call_llm(
         default_model = DEFAULT_OPENROUTER_MODEL
     elif provider == 'openai_compatible':
         default_model = ''
-    model = label_model(label, config) or config.get(
-        'LLMChatter.Model', default_model
-    )
+    model = label_model(label, config)
+    if model:
+        config = label_model_config(config)
+    else:
+        model = config.get('LLMChatter.Model', default_model)
     model = resolve_model(model, provider)
     if max_tokens_override is not None:
         max_tokens = max_tokens_override

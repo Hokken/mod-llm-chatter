@@ -830,6 +830,31 @@ When both keys are set, the startup health check makes the same live
 probe for `LabelModel` as for `LLMChatter.Model`, reported as its own
 `LabelModel connectivity` line.
 
+`LLMChatter.LabelModel.ReasoningEffort` lets those routed calls think more
+or less than the rest. It replaces the provider's `ReasoningEffort` for
+them, with the same values, on OpenAI, Google, OpenRouter and
+`openai_compatible` (sent as `OpenAICompatible.ReasoningFormat` says).
+Anthropic and Ollama have no effort setting. On Google it also replaces
+`Google.ThinkingBudget`: `none` or `off` turns a set budget into 0, and
+with no budget sends no parameter. Empty (the default) keeps the provider's
+settings. The health check's probe of `LabelModel` uses it. The health
+check also warns when label routing is off, the provider has no effort
+setting, or `ReasoningFormat` cannot send the value. It does not warn when
+an OpenAI model takes no effort.
+
+Thinking shares the output budget with the reply, and some labels have a
+small fixed budget, for example `bot_tone` 30 tokens, `reaction_combat`,
+`reaction_low_health`, `reaction_oom`, `group_farewell` and `precache` 60,
+and `reaction_zone_intrusion` 100. With a higher effort the thinking can
+use all of it, and the line is lost: the bot says nothing, or for
+`bot_tone` and `precache` falls back to a built-in tone or a live call.
+Raise the provider's `MaxTokensMultiplier` along with the effort, where
+there is one (`openai_compatible` has none), and consider leaving the
+short labels out of `Labels`. The multiplier is a provider setting, so
+raising it can also raise the budget of unrouted calls.
+`OpenRouter.MaxTokensMultiplier` defaults to 1. The `LabelModel` health
+check probe may not show the problem, because it gets at least 128 tokens.
+
 Changing models normally requires only the provider and model ID. The
 bridge resolves a conservative capability profile for OpenAI-compatible
 targets, including direct OpenAI, Google, OpenRouter, Ollama, and
