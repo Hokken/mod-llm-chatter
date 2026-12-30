@@ -843,15 +843,16 @@ setting, or `ReasoningFormat` cannot send the value. It does not warn when
 an OpenAI model takes no effort.
 
 Thinking shares the output budget with the reply, and some labels have a
-small fixed budget: `reaction_combat`, `reaction_aggro_loss`,
-`reaction_low_health` and `reaction_oom` get 60 tokens,
-`reaction_zone_intrusion` 100. With a higher effort the thinking can use
-all of it, and the bot says nothing. Raise the provider's
+small fixed budget, for example `bot_tone` 30 tokens, `reaction_combat`,
+`reaction_low_health`, `reaction_oom`, `group_farewell` and `precache` 60,
+and `reaction_zone_intrusion` 100. With a higher effort the thinking can
+use all of it, and the bot says nothing. Raise the provider's
 `MaxTokensMultiplier` along with the effort, where there is one
-(`openai_compatible` has none), and consider leaving the short reaction
-labels out of `Labels`. The multiplier also applies to unrouted calls, and
-`OpenRouter.MaxTokensMultiplier` defaults to 1. The `LabelModel` health
-check probe may not show the problem, because it gets at least 128 tokens.
+(`openai_compatible` has none), and consider leaving the short labels out
+of `Labels`. The multiplier is a provider setting, so raising it can also
+raise the budget of unrouted calls. `OpenRouter.MaxTokensMultiplier`
+defaults to 1. The `LabelModel` health check probe may not show the
+problem, because it gets at least 128 tokens.
 
 Changing models normally requires only the provider and model ID. The
 bridge resolves a conservative capability profile for OpenAI-compatible

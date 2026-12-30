@@ -350,10 +350,11 @@ LLMChatter.LabelModel.Labels =
 #       replaces ThinkingBudget: "none" or "off" turns a set budget
 #       into 0, and with no budget sends no parameter.
 #       Thinking shares the output budget with the reply, and some
-#       reactions get only 60 to 100 tokens. With a higher effort,
-#       raise the provider's MaxTokensMultiplier where there is one,
-#       and consider leaving the short reaction labels out of
-#       Labels. The multiplier also applies to unrouted calls.
+#       calls, such as the short combat reactions, get 100 tokens or
+#       less. With a higher effort, raise the provider's
+#       MaxTokensMultiplier where there is one, and consider leaving
+#       those labels out of Labels. The multiplier is a provider
+#       setting, so raising it can also raise unrouted calls.
 #       Empty = the provider's settings.
 #       Default: (empty)
 #
