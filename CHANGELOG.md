@@ -1,5 +1,15 @@
 # Changelog
 
+### 2026-12-30 - Bots That Answer /dance Start Dancing (#104)
+
+* **Fixed**: a bot that answered `/dance` said that it dances with you, but
+  stood still. Bots now get the same dance state as a player. A chat line
+  with the `dance` emote also makes the bot dance.
+* The dance ends when the bot moves, enters combat, mounts, sits down, dies
+  or changes map. On a moving boat or zeppelin it ends at once.
+* Creatures keep the short dance animation.
+* Requires a server rebuild; no config or database changes.
+
 ### 2026-12-30 - Separate Reasoning Effort for LabelModel (#106)
 
 * **New**: `LLMChatter.LabelModel.ReasoningEffort` lets the calls routed to
