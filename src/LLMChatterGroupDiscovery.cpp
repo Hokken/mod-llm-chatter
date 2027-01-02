@@ -36,6 +36,7 @@
 #include "Map.h"
 #include "Player.h"
 #include "World.h"
+#include "WorldSession.h"
 #include "WorldSessionMgr.h"
 
 #include <array>

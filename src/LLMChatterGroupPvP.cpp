@@ -17,6 +17,7 @@
 #include "LLMChatterGroupInternal.h"
 #include "LLMChatterShared.h"
 
+#include "Creature.h"
 #include "Group.h"
 #include "Player.h"
 #include "Unit.h"

@@ -1,5 +1,14 @@
 # Changelog
 
+### 2027-01-02 - Build Fix for the 2027-01-01 Core Update (#109)
+
+* **Fixed**: the module failed to compile against the core that came with
+  the 2027-01-01 mod-playerbots release. `Player.h` no longer includes
+  `Creature.h` (through `ObjectMgr.h`) or `WorldSession.h`, so three source
+  files now include what they use. Older cores still work.
+* Thanks to RuralRob for the report and the fix.
+* Requires a server rebuild; no config or database changes.
+
 ### 2026-12-30 - Bots That Answer /dance Start Dancing (#104)
 
 * **Fixed**: a bot that answered `/dance` said that it dances with you, but
